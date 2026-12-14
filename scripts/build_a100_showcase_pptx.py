@@ -11,19 +11,21 @@ Strict design & language compliance:
 
 from __future__ import annotations
 
+from copy import deepcopy
 from pathlib import Path
 
 from pptx import Presentation
 from pptx.dml.color import RGBColor
 from pptx.enum.shapes import MSO_SHAPE
 from pptx.enum.text import MSO_ANCHOR, PP_ALIGN
+from pptx.opc.constants import RELATIONSHIP_TYPE as RT
 from pptx.util import Inches, Pt
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TEMPLATE_PATH = Path(r"D:\Cole\AIE\Khung slide chuẩn - Template Slide.pptx")
 COLE_ASSETS_DIR = Path(r"C:\Users\giaba\.gemini\antigravity\brain\ffc3b526-cb99-4324-99bd-63a790da64b7\scratch\cole_brand_assets")
 CHARTS_DIR = REPO_ROOT / "saved_showcase" / "ppt_assets_cole"
-LIVE_SHOT = REPO_ROOT / "saved_showcase" / "ppt_assets_vi" / "live_trial_a100_cropped.png"
+LIVE_SHOT_ANNOTATED = CHARTS_DIR / "live_trial_a100_annotated_vi.png"
 OUT_PPTX = REPO_ROOT / "saved_showcase" / "Module_NLP_A100_80GB_Showcase.pptx"
 
 # Official Cole light scientific palette
@@ -52,6 +54,32 @@ def _remove_slide_by_index(prs: Presentation, index: int) -> None:
     r_id = sld_id.rId
     prs.part.drop_rel(r_id)
     sld_id_lst.remove(sld_id)
+
+
+def _move_slide(prs: Presentation, old_index: int, new_index: int) -> None:
+    sld_id_lst = prs.slides._sldIdLst
+    el = sld_id_lst[old_index]
+    sld_id_lst.remove(el)
+    sld_id_lst.insert(new_index, el)
+
+
+def _add_cole_content_slide_clean(prs: Presentation, source_bg_slide: object) -> object:
+    """Add a new slide BEFORE deleting template slides (partname slide13.xml -> zero ZIP collisions)
+    and clone Cole's official content-slide background (<p:bg> + image relationship)."""
+    new_slide = prs.slides.add_slide(prs.slide_layouts[0])
+    src_bg = source_bg_slide._element.cSld.bg
+    if src_bg is not None:
+        bg_copy = deepcopy(src_bg)
+        blip = bg_copy.find(".//{http://schemas.openxmlformats.org/drawingml/2006/main}blip")
+        if blip is not None:
+            r_embed_attr = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}embed"
+            old_rid = blip.get(r_embed_attr)
+            if old_rid and old_rid in source_bg_slide.part.rels:
+                img_part = source_bg_slide.part.rels[old_rid].target_part
+                new_rid = new_slide.part.relate_to(img_part, RT.IMAGE)
+                blip.set(r_embed_attr, new_rid)
+        new_slide._element.cSld.insert(0, bg_copy)
+    return new_slide
 
 
 def _disable_shape_shadow(shp: object) -> None:
@@ -269,13 +297,12 @@ def _style_table(
 
 def build_presentation() -> Path:
     prs = Presentation(str(TEMPLATE_PATH))
-    total_slides = 9
+    total_slides = 10
 
-    # Remove ONLY template slides 1, 2, 4 (indices 0, 1, 3) -> leaves EXACTLY 9 existing slides in exact order:
-    #   prs.slides[0] = template Slide 3  (Official Cole Blue Globe Cover -> Slide 1)
-    #   prs.slides[1..7] = template Slides 5..11 (Official Cole Blue Header + White Canvas + Footer Line -> Slides 2..8)
-    #   prs.slides[8] = template Slide 12 (Official Cole Closing -> Slide 9)
-    # ZERO add_slide() calls -> ZERO ZIP partname collisions!
+    # Add 1 extra Cole content slide BEFORE dropping template slides 1, 2, 4 -> allocates slide13.xml cleanly
+    # with ZERO partname collisions, then place it right before template Slide 12 (Closing).
+    _add_cole_content_slide_clean(prs, prs.slides[4])  # appended at index 12 (slide13.xml)
+    _move_slide(prs, 12, 11)  # place right before Closing (now at index 12)
     for drop_idx in sorted([0, 1, 3], reverse=True):
         _remove_slide_by_index(prs, drop_idx)
     assert len(prs.slides) == total_slides, f"Expected {total_slides} slides, got {len(prs.slides)}"
@@ -569,59 +596,158 @@ def build_presentation() -> Path:
     )
 
     # =========================================================================
-    # SLIDE 8 — KET QUA DUNG THU TRUC TIEP (Cole Green Practice Header Style!)
+    # SLIDE 8 — KET QUA DUNG THU (1/2): ANH CHUP THAT CO KHOANH VUNG [1]-[4]
     # =========================================================================
     s8 = _prepare_cole_content_slide(
         prs.slides[7],
-        "Hỏi đáp trực tiếp trên GPU NVIDIA A100 80 GB",
+        "Ảnh chụp giao diện thật trên A100 80 GB (1/2)",
         8,
         total_slides,
         green_badge_text="Kết quả dùng thử",
     )
     _add_text(
-        s8, 0.28, 0.72, 9.44, 0.30,
-        "Câu hỏi thử nghiệm (PMID_14992556): Đánh giá khả năng đơn giản hóa quy trình phân tích dữ liệu đo pH thực quản 24 giờ.",
-        size=9.8,
+        s8, 0.28, 0.70, 9.44, 0.28,
+        "Câu hỏi đưa vào hệ thống (PMID_14992556): Có thể đơn giản hóa cách phân tích dữ liệu đo pH thực quản 24 giờ không?",
+        size=9.6,
         bold=True,
         color=C_TEXT,
     )
-    # Left: Real live A100 screenshot framed cleanly on white canvas
-    _add_rect(s8, 0.28, 1.06, 5.74, 3.04, fill_color=C_PANEL, border_color=C_BORDER)
-    s8.shapes.add_picture(str(LIVE_SHOT), Inches(0.34), Inches(1.13), width=Inches(5.62))
+    # Left: Large real A100 screenshot with crisp numbered boxes [1]-[4]
+    _add_rect(s8, 0.24, 1.02, 6.08, 3.46, fill_color=C_PANEL, border_color=C_BORDER)
+    s8.shapes.add_picture(str(LIVE_SHOT_ANNOTATED), Inches(0.30), Inches(1.08), width=Inches(5.96))
     _add_text(
-        s8, 0.28, 4.16, 5.74, 0.62,
-        "Ảnh chụp trực tiếp giao diện hỏi đáp trên máy chủ NVIDIA A100 80 GB.\nBên trái: mô hình gốc chưa huấn luyện. Bên phải: mô hình sau huấn luyện.",
-        size=8.8,
+        s8, 0.24, 4.52, 6.08, 0.34,
+        "*42,5 giây đã bao gồm thời gian nạp trọng số mô hình lần đầu lên bộ nhớ GPU A100 80 GB.",
+        size=8.2,
         color=C_MUTED,
     )
 
-    # Right: Clean plain-Vietnamese trial summary cards
-    _add_card(
-        s8, 6.18, 1.06, 3.54, 1.46,
-        accent=C_AMBER,
-        heading="Bên trái — Mô hình gốc (23,3 giây)",
-        body="• Sinh văn bản dài vượt giới hạn và bị cắt trước dấu đóng cấu trúc.\n"
-             "• Bộ kiểm tra tự động ghi nhận lỗi định dạng và chưa xác minh được trích dẫn.",
-        heading_size=10.5,
-        body_size=9.3,
-    )
-    _add_card(
-        s8, 6.18, 2.62, 3.54, 2.02,
-        accent=C_GREEN,
-        heading="Bên phải — Sau huấn luyện (42,5 giây*)",
-        body="• Xuất hoàn chỉnh đúng định dạng chuẩn.\n"
-             "• Phát hiện 2 kết quả trái chiều trong bài báo (bỏ thêm 2 giờ sau ăn gây 21%–50% âm tính giả).\n"
-             "• Tự từ chối kết luận đơn giản và trích dẫn nguyên văn 2 câu từ PMID_14992556.",
-        heading_size=10.5,
-        body_size=9.2,
-    )
-    _add_text(s8, 6.18, 4.66, 3.54, 0.22, "*42,5 giây đã bao gồm thời gian nạp trọng số lần đầu.", size=8.0, color=C_MUTED)
+    # Right: 4 color-matched [1]-[4] explanation cards mapping 1-to-1 to the numbered boxes on screen
+    callouts_s8 = [
+        (
+            C_RED,
+            "[1] Báo lỗi trích dẫn & mã thô (Bản gốc)",
+            "Bộ kiểm tra báo chưa xác minh được nguồn (UNVERIFIED) và chuyển sang hiện mã thô (RAW_OUTPUT).",
+        ),
+        (
+            C_AMBER,
+            "[2] In mã kỹ thuật bị cắt cụt (Bản gốc)",
+            "Viết dài quá giới hạn và dừng đột ngột ở cuối (\"confidence\": 0.85), phần mềm không tách được câu trả lời.",
+        ),
+        (
+            C_PURPLE,
+            "[3] Nhãn an toàn & văn bản sạch (Đã huấn luyện)",
+            "Bật nhãn từ chối do bằng chứng trái chiều và hiển thị câu trả lời rõ ràng, không lộ mã kỹ thuật.",
+        ),
+        (
+            C_GREEN,
+            "[4] 2 khung trích dẫn nguyên văn (Đã huấn luyện)",
+            "Tách riêng 2 câu trích nguyên văn từ đúng bài báo PMID_14992556 để người đọc kiểm tra trực tiếp.",
+        ),
+    ]
+    for idx_c, (acc_c, hd_c, bd_c) in enumerate(callouts_s8):
+        cy = 1.02 + idx_c * 0.96
+        _add_rect(s8, 6.46, cy, 3.28, 0.88, fill_color=C_PANEL, border_color=C_BORDER)
+        _add_rect(s8, 6.46, cy, 0.06, 0.88, fill_color=acc_c, border_color=None, rounded=False)
+        _add_text(s8, 6.58, cy + 0.05, 3.10, 0.24, hd_c, size=8.8, bold=True, color=acc_c)
+        _add_text(s8, 6.58, cy + 0.29, 3.10, 0.56, bd_c, size=8.4, color=C_BODY, line_spacing=1.15)
 
     # =========================================================================
-    # SLIDE 9 — OFFICIAL COLE CLOSING SLIDE (Template Slide 12 in-place!)
+    # SLIDE 9 — KET QUA DUNG THU (2/2): NOI DUNG HOI DAP DICH SANG TIENG VIET
     # =========================================================================
-    s9 = prs.slides[8]
-    close_tb = s9.shapes[2]
+    s9_trial = _prepare_cole_content_slide(
+        prs.slides[8],
+        "Nội dung hỏi đáp dịch sang tiếng Việt (2/2)",
+        9,
+        total_slides,
+        green_badge_text="Kết quả dùng thử",
+    )
+    # Top Question Banner (clear Vietnamese medical question)
+    _add_rect(s9_trial, 0.28, 0.74, 9.44, 0.62, fill_color=RGBColor(0xEF, 0xF6, 0xFF), border_color=C_SKY_BLUE, border_pt=1.0)
+    _add_text(
+        s9_trial, 0.40, 0.78, 9.20, 0.54,
+        "Câu hỏi thử nghiệm (nguồn bài báo y khoa PMID_14992556):\n"
+        "\"Có thể đơn giản hóa cách phân tích dữ liệu đo pH thực quản 24 giờ (bằng cách bỏ giai đoạn bữa ăn và 2 giờ sau ăn) không?\"",
+        size=9.5,
+        bold=True,
+        color=C_TEXT,
+        line_spacing=1.22,
+    )
+
+    # Left Card: Baseline (A0) translated behavior in plain Vietnamese
+    _add_rect(s9_trial, 0.28, 1.48, 4.58, 3.22, fill_color=C_PANEL, border_color=C_BORDER)
+    _add_rect(s9_trial, 0.28, 1.48, 4.58, 0.36, fill_color=C_AMBER, border_color=None, rounded=False)
+    _add_text(
+        s9_trial, 0.40, 1.52, 4.34, 0.28,
+        "MÔ HÌNH GỐC (chưa huấn luyện) — 23,3 giây",
+        size=10.2,
+        bold=True,
+        color=C_WHITE,
+        valign=MSO_ANCHOR.MIDDLE,
+    )
+    _add_text(
+        s9_trial, 0.40, 1.94, 4.34, 2.68,
+        "• Kết quả hiển thị thực tế:\n"
+        "  Toàn bộ khung màn hình in thô đoạn mã kỹ thuật bằng tiếng Anh dạng {\"eval_track\": ... \"confidence\": 0.85 (ngắt ngang).\n\n"
+        "• Lỗi gặp phải:\n"
+        "  Viết quá dài dẫn tới chạm ngưỡng giới hạn, bị cắt cụt ở cuối (thiếu dấu đóng kết thúc) nên phần mềm không thể tách nội dung trả lời.\n\n"
+        "• Kiểm tra độ tin cậy nguồn:\n"
+        "  Hệ thống đánh dấu ĐỎ: chưa xác minh được câu trích dẫn nào.",
+        size=9.5,
+        color=C_BODY,
+        line_spacing=1.22,
+    )
+
+    # Right Card: Trained SFT+DPO translated answer & verbatim quotes in plain Vietnamese
+    _add_rect(s9_trial, 5.06, 1.48, 4.66, 3.22, fill_color=C_PANEL, border_color=C_BORDER)
+    _add_rect(s9_trial, 5.06, 1.48, 4.66, 0.36, fill_color=C_GREEN, border_color=None, rounded=False)
+    _add_text(
+        s9_trial, 5.18, 1.52, 4.42, 0.28,
+        "SAU HUẤN LUYỆN TRÊN A100 80 GB — 42,5 giây*",
+        size=10.2,
+        bold=True,
+        color=C_WHITE,
+        valign=MSO_ANCHOR.MIDDLE,
+    )
+    _add_text(
+        s9_trial, 5.18, 1.90, 4.42, 1.54,
+        "• Kết quả hiển thị: Văn bản trả lời sạch, bật nhãn an toàn màu tím, không lộ mã kỹ thuật.\n"
+        "• Quyết định: TỪ CHỐI kết luận đơn giản (Có / Không) vì bài báo có 2 kết quả trái chiều:\n"
+        "  - Chỉ bỏ bữa ăn: khớp tốt với cách đọc thủ công (phát hiện 79% ca bệnh).\n"
+        "  - Bỏ thêm 2 giờ sau ăn: gây 21%–50% âm tính giả (nguy cơ bỏ sót bệnh).",
+        size=9.0,
+        color=C_BODY,
+        line_spacing=1.18,
+    )
+    # Two highlighted Vietnamese translated quote boxes inside the right card
+    _add_rect(s9_trial, 5.18, 3.46, 4.42, 0.54, fill_color=C_WHITE, border_color=C_GREEN, border_pt=0.8)
+    _add_text(
+        s9_trial, 5.26, 3.49, 4.26, 0.48,
+        "Trích dẫn 1 [PMID_14992556] (đã đối chiếu nguyên văn):\n\"Dữ liệu khi bỏ bữa ăn khớp tốt nhất với dữ liệu đã hiệu chỉnh thủ công.\"",
+        size=8.3,
+        color=C_TEXT,
+        line_spacing=1.15,
+    )
+    _add_rect(s9_trial, 5.18, 4.06, 4.42, 0.55, fill_color=C_WHITE, border_color=C_GREEN, border_pt=0.8)
+    _add_text(
+        s9_trial, 5.26, 4.09, 4.26, 0.49,
+        "Trích dẫn 2 [PMID_14992556] (đã đối chiếu nguyên văn):\n\"Tuy nhiên, bỏ bữa ăn kèm 2 giờ sau ăn gây 21%–50% kết quả âm tính giả.\"",
+        size=8.3,
+        color=C_TEXT,
+        line_spacing=1.15,
+    )
+    _add_text(
+        s9_trial, 5.06, 4.74, 4.66, 0.22,
+        "*42,5 giây đã bao gồm thời gian nạp trọng số mô hình lần đầu lên bộ nhớ GPU.",
+        size=7.9,
+        color=C_MUTED,
+    )
+
+    # =========================================================================
+    # SLIDE 10 — OFFICIAL COLE CLOSING SLIDE (Template Slide 12 in-place!)
+    # =========================================================================
+    s10 = prs.slides[9]
+    close_tb = s10.shapes[2]
     close_tb.left = Inches(0.75)
     close_tb.top = Inches(0.75)
     close_tb.width = Inches(5.55)
@@ -639,7 +765,7 @@ def build_presentation() -> Path:
     r0.font.color.rgb = C_COLE_BLUE
 
     _add_card(
-        s9,
+        s10,
         0.75,
         2.48,
         5.55,
@@ -653,7 +779,7 @@ def build_presentation() -> Path:
         heading_size=10.8,
         body_size=9.5,
     )
-    _add_text(s9, 0.75, 5.10, 5.55, 0.30, DISCLAIMER_VI, size=8.0, color=C_MUTED)
+    _add_text(s10, 0.75, 5.10, 5.55, 0.30, DISCLAIMER_VI, size=8.0, color=C_MUTED)
 
     OUT_PPTX.parent.mkdir(parents=True, exist_ok=True)
     prs.save(str(OUT_PPTX))
