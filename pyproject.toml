@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "clinical-biomed-nlp-a100"
+version = "0.1.0"
+description = "Clinical Decision Support & Anti-Hallucination Biomedical RAG x NVIDIA A100 PCIe 80GB Web Lab (Module NLP)"
+requires-python = ">=3.10"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "."]
+testpaths = ["tests"]
+addopts = "-ra"

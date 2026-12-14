@@ -1,0 +1,101 @@
+experiment_name: "e1_qwen35_sft_ablation_and_scale"
+paradigm: "tiered_clinical_llm_training"
+model_family: "Qwen3.5 (2026 Hybrid Attention, Apache-2.0 — architecture & module names verified dynamically at NB00 Preflight)"
+
+preflight_binding:
+  require_preflight_pass_report: "artifacts/env/model_preflight_report.json"
+  resolve_exclude_modules_from_preflight: true
+  default_exclude_modules_pattern: ["visual", "vision_tower", "merger", "lm_head"]
+  freeze_vision_tower: true
+  enable_thinking_mode: false
+
+# LEVEL 1 (CORE — Mandatory for all students, NB03)
+level1_core_sft:
+  baseline_small:
+    run_id: "qwen35_4b_bf16_lora_core"
+    model_id: "Qwen/Qwen3.5-4B"
+    method: "bf16_lora"
+    lora_r: 32
+    lora_alpha: 64
+    max_seq_len: 4096
+  primary_core:
+    run_id: "qwen35_9b_bf16_lora_core"
+    model_id: "Qwen/Qwen3.5-9B"
+    method: "bf16_lora"
+    lora_r: 64
+    lora_alpha: 128
+    max_seq_len: 4096
+  qlora_comparator_ablation_a2:
+    run_id: "qwen35_9b_qlora_4bit_a2"
+    model_id: "Qwen/Qwen3.5-9B"
+    method: "qlora_nf4"
+    lora_r: 64
+    lora_alpha: 128
+    max_seq_len: 4096
+    purpose: "Controlled A2 comparison (same model, data, steps) testing 4-bit QLoRA speed & DeltaNet stability vs BF16 LoRA."
+  student_hyperparam_sensitivity_exercise:
+    description: "Mandatory student lab check: modify 1 hyperparameter (lr, batch_size, or lora_r) and explain loss/val/VRAM impact."
+    allowed_knobs:
+      lr: [0.00005, 0.0001, 0.0002]
+      lora_r: [16, 32, 64]
+      effective_batch_size: [16, 32, 64]
+
+# LEVEL 3 (RESEARCH — Pilot-Gated A100 80GB Showcase & Advanced Lab, NB04)
+level3_context_ladder:
+  model_id: "Qwen/Qwen3.5-9B"
+  adapter_mode: "bf16_lora_r64"
+  rungs:
+    - { tag: "L1_512",   max_seq_len: 512,   top_k_docs: 1,  pilot_required: false }
+    - { tag: "L2_2048",  max_seq_len: 2048,  top_k_docs: 4,  pilot_required: false }
+    - { tag: "L3_4096",  max_seq_len: 4096,  top_k_docs: 9,  pilot_required: false }
+    - { tag: "L4_8192",  max_seq_len: 8192,  top_k_docs: 18, pilot_required: true }
+    - { tag: "L5_16384", max_seq_len: 16384, top_k_docs: 36, pilot_required: true }
+
+level3_large_scale_workloads:
+  - run_id: "qwen35_9b_full_ft_bf16"
+    model_id: "Qwen/Qwen3.5-9B"
+    method: "full_parameter_bf16"
+    optimizer: "adamw_bnb_8bit"
+    bf16_stochastic_rounding: true
+    pilot_seq_lens: [2048, 4096]
+    max_seq_len: 4096
+    pilot_required: true
+    vram_breakdown_note: "~16.8 GiB weights + ~16.8 GiB grads + ~16.8 GiB 8-bit AdamW (~50.4 GiB static) + activations/buffers."
+
+  - run_id: "qwen35_27b_bf16_lora_sft"
+    model_id: "Qwen/Qwen3.5-27B"
+    method: "bf16_lora"
+    lora_r: 64
+    lora_alpha: 128
+    optimizer: "adamw_bnb_8bit"
+    pilot_seq_lens: [2048, 4096, 8192]
+    max_seq_len: 4096
+    target_long_seq_len_if_pilot_passes: 8192
+    pilot_required: true
+    vram_breakdown_note: "~50.3 GiB BF16 weights + ~1.5-2.5 GiB LoRA/optimizer + activations/buffers; OOM on <=40GB GPUs."
+
+# Controlled Component Ablation Matrix (A0 - A6)
+ablation_matrix:
+  - { id: "A0", name: "Base LLM Only",          rag: false, reranker: false, sft: false, dpo: false, abstain_gate: false }
+  - { id: "A1", name: "SFT Only (BF16 LoRA)",   rag: false, reranker: false, sft: true,  dpo: false, abstain_gate: false }
+  - { id: "A2", name: "QLoRA 4-bit vs BF16 LoRA", rag: false, reranker: false, sft: true, dpo: false, abstain_gate: false, note: "Same model/data/steps" }
+  - { id: "A3", name: "SFT + DPO (No RAG)",     rag: false, reranker: false, sft: true,  dpo: true,  abstain_gate: false }
+  - { id: "A4", name: "RAG + SFT (No DPO)",     rag: true,  reranker: true,  sft: true,  dpo: false, abstain_gate: false }
+  - { id: "A5", name: "RAG + SFT + DPO + ABSTAIN", rag: true, reranker: true, sft: true, dpo: true,  abstain_gate: true }
+  - { id: "A6", name: "Reranker ON vs OFF",     rag: true,  reranker: false, sft: true,  dpo: true,  abstain_gate: true, note: "Compare directly against A5" }
+
+training_defaults:
+  effective_batch_size: 32
+  lr_lora: 0.0001
+  lr_full_ft: 0.000015
+  lr_scheduler: "cosine"
+  warmup_ratio: 0.05
+  weight_decay: 0.01
+  max_grad_norm: 1.0
+  packing: true
+  neftune_noise_alpha: 5.0
+  eval_steps: 250
+  save_total_limit: 2
+  log_gradient_norm: true
+  mlflow_tracking: true
+  seed: 42

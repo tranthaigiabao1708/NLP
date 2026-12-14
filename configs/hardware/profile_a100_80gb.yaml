@@ -1,0 +1,174 @@
+profile_name: "profile_a100_80gb"
+target_gpu_class: "NVIDIA A100 PCIe 80GB (80 GB / 74.5-80.0 GiB HBM2e, 1,935 GB/s, SM80, 300W TDP)"
+compatible_variants:
+  - "NVIDIA A100 80GB PCIe"
+  - "NVIDIA A100-PCIE-80GB"
+  - "NVIDIA A100-SXM4-80GB"
+  - "NVIDIA H100 80GB HBM3"
+  - "NVIDIA H100 PCIe"
+min_vram_gib: 74.0
+vram_reference_gb_decimal: 80.0
+vram_reference_gib_binary: 74.5
+hbm_bandwidth_gbps: 1935
+bf16_tflops_dense: 312
+sm_arch_min: 80
+
+model_preflight_gate:
+  # Mandatory NB00 Gate — NEVER assume module names, kernels, or VRAM without live model inspection!
+  verify_hf_revision_sha: true
+  inspect_config_and_module_tree: true
+  auto_detect_vision_exclusion_modules: true
+  verify_dtype_and_kernel_dispatch: ["bfloat16", "flash_attention_2", "flash_linear_attention", "liger_kernel"]
+  run_forward_backward_smoke_test: true
+  measure_peak_allocated_and_reserved_gib: true
+  # Dynamic runtime Pilot Admission Gate (NOT a hardcoded constant across all hosts; NOT a guarantee of full-epoch stability)
+  pilot_admission_gate:
+    role: "admission_gate_only_not_full_training_guarantee"
+    minimum_free_vram_gib: 72.0
+    safety_margin_gib: 6.0
+    target_reserved_ceiling_gib_on_clean_80gb: 74.0
+    pass_formula: "peak_reserved_gib <= (runtime_free_vram_gib - safety_margin_gib) and no_oom and optimizer_step_succeeds"
+
+precision:
+  amp_dtype: "bfloat16"
+  allow_tf32: true
+  use_flash_attention_2: true
+  use_flash_linear_attention: true
+  use_causal_conv1d: true
+  use_liger_kernel: true
+
+dataloader:
+  num_workers: 8
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+capabilities:
+  # Level 1 & 2 (Core + Advanced) run unconditionally after Preflight PASS
+  enable_level1_core: true
+  enable_level2_advanced_rag_dpo_9b: true
+  # Level 3 (Research / 80GB-exclusive) workloads require passing Pilot Memory & Timing Gate first!
+  enable_qwen35_9b_full_ft: "pilot_gated"
+  enable_qwen35_27b_bf16_lora: "pilot_gated"
+  enable_qwen35_27b_dpo: "pilot_gated"
+  enable_qwen35_35b_a3b_moe_probe: "optional_pilot_gated"
+  enable_16k_context_training: "pilot_gated"
+  enable_32k_oom_probe: "optional_pilot_gated"
+
+workloads:
+  qwen3_embedding_4b:
+    batch_ladder: [32, 64, 128, 256, 512]
+    native_max_batch_no_gradcache: 128
+    gradcache_chunk_size: 32
+    production_hardneg_batch_size: 64
+    grad_accum: 1
+    max_seq_len: 512
+    gradient_checkpointing: true
+
+  qwen3_reranker_4b:
+    # Default: off-the-shelf pretrained reranker for Ablation A6; fine-tuning is optional
+    inference_batch_size: 64
+    max_seq_len: 1024
+    fine_tune_optional: true
+
+  qwen35_4b_bf16_lora:
+    batch_size: 8
+    grad_accum: 4
+    max_seq_len: 4096
+    gradient_checkpointing: false
+
+  qwen35_9b_bf16_lora_core:
+    batch_size: 4
+    grad_accum: 8
+    max_seq_len: 4096
+    gradient_checkpointing: true
+
+  qwen35_9b_context_ladder:
+    512:   { batch_size: 16, grad_accum: 2, gradient_checkpointing: false }
+    2048:  { batch_size: 8,  grad_accum: 4, gradient_checkpointing: false }
+    4096:  { batch_size: 4,  grad_accum: 8, gradient_checkpointing: true }
+    8192:  { batch_size: 2,  grad_accum: 16, gradient_checkpointing: true }
+    16384: { batch_size: 1,  grad_accum: 32, gradient_checkpointing: true, pilot_required: true }
+
+  qwen35_9b_full_ft_bf16:
+    # NOTE: Standard FP32 AdamW (~150+ GiB) is IMPOSSIBLE on single A100 80GB!
+    # Only runs if an explicit memory-reduced recipe passes Pilot Admission Gate!
+    pilot_required: true
+    standard_fp32_adamw_allowed: false
+    recipes:
+      primary_8bit_sr:
+        optimizer: "adamw_bnb_8bit"
+        bf16_stochastic_rounding: true
+        gradient_checkpointing: true
+        liger_fused_linear_ce: true
+        cpu_offload: false
+      fallback_zero2_cpu_offload:
+        require_min_host_ram_gib: 128
+        deepspeed_zero_stage: 2
+        offload_optimizer_device: "cpu"
+        master_weights_dtype: "float32_cpu"
+        gradient_checkpointing: true
+        liger_fused_linear_ce: true
+    pilot_seq_lens: [2048, 4096]
+    batch_size: 1
+    grad_accum: 32
+    max_seq_len: 4096
+
+  qwen35_9b_dpo_level2:
+    # Primary Level-2 DPO target (safe, fast, exact SFT reference via merged SFT + fresh DPO LoRA)
+    reference_strategy: "merge_sft_then_fresh_dpo_lora"
+    precompute_ref_log_probs: true
+    lora_r: 32
+    lora_alpha: 64
+    optimizer: "adamw_bnb_8bit"
+    batch_size: 2
+    grad_accum: 8
+    max_length: 4096
+    max_prompt_length: 3072
+    gradient_checkpointing: true
+
+  qwen35_27b_bf16_lora_sft:
+    # ~50.3 GiB BF16 weights + ~1.5-2.5 GiB LoRA/8bit-AdamW + activations/buffers (pilot 2K->4K->8K first!)
+    pilot_required: true
+    pilot_seq_lens: [2048, 4096, 8192]
+    lora_r: 64
+    lora_alpha: 128
+    optimizer: "adamw_bnb_8bit"
+    batch_size: 1
+    grad_accum: 32
+    max_seq_len: 4096
+    target_long_seq_len_if_pilot_passes: 8192
+    long_context_eval_len: 16384
+    gradient_checkpointing: true
+    liger_fused_linear_ce: true
+
+  qwen35_27b_bf16_lora_dpo:
+    # Pilot-gated flagship DPO: exact SFT reference via merged SFT weights (or dual frozen adapter) + precompute_ref_log_probs
+    pilot_required: true
+    pilot_seq_lens: [2048, 4096]
+    reference_strategy: "merge_sft_then_fresh_dpo_lora"
+    lora_r: 32
+    lora_alpha: 64
+    optimizer: "adamw_bnb_8bit"
+    precompute_ref_log_probs: true
+    liger_fused_dpo_loss: true
+    batch_size: 1
+    grad_accum: 16
+    max_length: 4096
+    max_prompt_length: 3072
+    gradient_checkpointing: true
+
+  vllm_eval:
+    gpu_memory_utilization: 0.88
+    max_model_len: 16384
+    max_num_seqs: 64
+    dtype: "bfloat16"
+    enforce_eager: false
+
+  track_c_vlm_qwen35_9b_optional:
+    enabled_by_default: false
+    pilot_required: true
+    batch_size: 2
+    grad_accum: 16
+    max_pixels_ladder: [200704, 602112, 1204224]
+    gradient_checkpointing: true

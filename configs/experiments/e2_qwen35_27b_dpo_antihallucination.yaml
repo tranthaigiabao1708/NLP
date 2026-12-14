@@ -1,0 +1,94 @@
+experiment_name: "e2_dpo_antihallucination_and_abstention"
+curriculum_tier: "level2_advanced_and_level3_flagship"
+paradigm: "preference_aligned_grounded_clinical_cds"
+
+# CRITICAL P0 FIX: Reference model MUST equal the exact frozen SFT checkpoint (NEVER accidentally revert to Base Model!)
+reference_model_protocol:
+  primary_strategy: "merge_sft_then_fresh_dpo_lora"
+  description: >
+    1. Complete SFT and freeze the SFT checkpoint.
+    2. Merge SFT LoRA adapter into base weights (creating an exact frozen SFT reference checkpoint) OR register a frozen SFT reference adapter.
+    3. Precompute reference log-probabilities over the entire preference dataset from that exact SFT checkpoint under torch.no_grad(), then free reference buffers.
+    4. Initialize a fresh DPO policy LoRA adapter on top of the merged SFT weights (or copy SFT adapter into trainable dpo_policy while keeping sft_frozen immutable).
+    5. Verify at step 0 that policy_logits == reference_logits (max_abs_diff < 1e-3) before DPO optimization begins!
+  secondary_strategy: "dual_adapter_frozen_sft_ref"
+  step0_logit_equivalence_verification:
+    # Precision/backend-aware multi-metric verification (NOT a single rigid universal threshold!)
+    require_identical_tokenizer_inputs_and_mask: true
+    require_eval_mode_and_dropout_disabled: true
+    require_same_merged_sft_checkpoint_sha256_for_both_policy_and_ref: true
+    metrics_logged: ["max_abs_error", "mean_abs_error", "cosine_similarity", "kl_divergence"]
+    log_dtype_and_attention_backend: true
+    target_tolerances_by_backend:
+      same_checkpoint_same_bf16_backend: { mean_abs_error_max: 0.001, max_abs_error_max: 0.01, kl_div_max: 0.0001 }
+      cross_backend_or_merged_vs_unmerged: { mean_abs_error_max: 0.005, max_abs_error_max: 0.05, kl_div_max: 0.001 }
+    verify_tolerance_in_preflight: true
+
+target_models:
+  level2_advanced_primary:
+    run_id: "qwen35_9b_sft_dpo_grounded"
+    init_from_sft: "artifacts/checkpoints/qwen35_9b_bf16_lora_core"
+    base_model_id: "Qwen/Qwen3.5-9B"
+    pilot_required: false
+  level3_flagship_pilot_gated:
+    run_id: "qwen35_27b_sft_dpo_grounded"
+    init_from_sft: "artifacts/checkpoints/qwen35_27b_bf16_lora_sft"
+    base_model_id: "Qwen/Qwen3.5-27B"
+    pilot_required: true
+    pilot_seq_lens: [2048, 4096]
+
+# Explicit preference construction pipeline (RAGBench is a raw evaluation dataset, NOT prebuilt DPO pairs!)
+preference_construction_pipeline:
+  output_manifest: "artifacts/manifests/dpo_preferences_audited_v1.json"
+  ragbench_source:
+    dataset: "galileo-ai/ragbench"
+    subsets: ["pubmedqa", "covidqa"]
+    apply_global_specialty_exclusion: true
+    chosen_criteria: "trace_faithfulness >= 0.95 and trace_completeness >= 0.85 and exact_substring_citation_valid == true"
+    rejected_criteria: "trace_faithfulness <= 0.50 or unsupported_claim_detected == true"
+  abstention_pairs:
+    description: "Chosen = structured ABSTAIN_INSUFFICIENT_EVIDENCE / ABSTAIN_CONFLICTING_EVIDENCE; Rejected = overconfident SFT-only generation lacking evidence."
+    target_ratio: 0.35
+  quality_filters:
+    deduplicate_by_prompt_and_pair_hash: true
+    drop_contradictory_pairs: true
+    max_length_ratio_chosen_vs_rejected: 1.5  # Prevent DPO verbosity / length bias
+    manual_audit_initial_quality_gate:
+      sample_size: 50
+      export_manual_audit_file: "artifacts/reports/dpo_preference_manual_audit_50.jsonl"
+      mandatory_error_rates_logged:
+        - "label_inversion_rate"
+        - "excessive_length_ratio_rate"
+        - "no_substantive_evidence_delta_rate"
+        - "both_wrong_or_unsupported_rate"
+      systematic_defect_abort_threshold: 0.15  # If >15% defective, fix generation pipeline; do NOT just hand-delete 50 rows!
+
+dpo_training:
+  loss_type: "sigmoid"
+  beta: 0.1
+  rpo_alpha: 0.5
+  epochs: 2
+  lr: 0.000005
+  warmup_ratio: 0.1
+  effective_batch_size: 16
+  precision: "bfloat16"
+  lora_r: 32
+  lora_alpha: 64
+  resolve_exclude_modules_from_preflight: true
+  optimizer: "adamw_bnb_8bit"
+  freeze_vision_tower: true
+  precompute_ref_log_probs: true
+  liger_fused_dpo_loss: true
+  compare_against_sft_only_on_val: true
+
+abstention_calibration:
+  calibrated_on_split: "validation_only"
+  applicable_track: "track_b_grounded_biomedical_rag"
+  features:
+    - "reranker_top1_score"
+    - "reranker_score_margin"
+    - "model_sequence_logprob_confidence"
+    - "exact_citation_substring_valid"
+  objective: "minimize_asymmetric_clinical_safety_cost_20_10_1"
+  constraint_max_false_abstention: 0.05
+  freeze_into_checkpoint_meta: true

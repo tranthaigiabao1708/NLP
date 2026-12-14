@@ -1,0 +1,66 @@
+experiment_name: "e4_multimodal_clinical_vlm"
+curriculum_tier: "level3_optional_track_c"
+enabled_by_default: false  # Optional toggleable extension — does NOT alter NB00-NB07 or Ablation A0-A6!
+paradigm: "multimodal_clinical_vqa_and_visual_abstention"
+eval_track: "track_c_multimodal_clinical_vlm"
+
+model:
+  base_model_id: "Qwen/Qwen3.5-9B"
+  flagship_optional_model_id: "Qwen/Qwen3.5-27B"
+  architecture_note: "Uses native early-fusion multimodal Qwen3.5 backbone; unfreezes LoRA on vision/merger + language ONLY inside Track C."
+  preflight_verify_vision_config: true
+  freeze_vision_tower: false  # LoRA adapters attached to both visual/merger and language projections
+  enable_thinking_mode: false
+  lora_r: 32
+  lora_alpha: 64
+  optimizer: "adamw_bnb_8bit"
+  precision: "bfloat16"
+
+datasets:
+  primary:
+    path_vqa:
+      hf_repo: "flaviagiammarino/path-vqa"
+      license: "MIT"
+      approx_rows: 32600
+      domain: "Pathology & cytology slides (open-access textbooks & PEIR)"
+    vqa_rad:
+      hf_repo: "flaviagiammarino/vqa-rad"
+      license: "CC0-1.0"
+      approx_rows: 2248
+      domain: "Radiology CT / MRI / X-ray clinician-annotated VQA"
+  optional_large_scale:
+    pmc_vqa:
+      enabled_by_default: false
+      hf_repo: "xmcmic/PMC-VQA"
+      license: "MIT / PMC Open Access (verify per-image upstream terms for commercial redistribution)"
+      approx_rows: 227000
+      domain: "PubMed Central biomedical figures & charts across 20+ imaging modalities"
+
+image_anti_leakage:
+  exact_image_sha256: true
+  perceptual_dhash_64bit: true
+  dhash_hamming_threshold: 4  # Prevents cropped/re-compressed identical X-ray or slide leaking across Train/Test!
+  separate_vlm_showcase_from_locked_test: true
+  block_vlm_locked_test_in_interactive_ui: true
+
+experiments:
+  vlm1_resolution_and_adaptation:
+    description: "Compare Zero-Shot Qwen3.5-9B VLM vs Domain-Tuned Clinical VLM across visual token resolution budgets on A100 80GB."
+    resolution_ladder:
+      - { tag: "V1_low_res",  min_pixels: 50176,  max_pixels: 200704,  note: "~224-448px (~64-256 visual tokens/img)" }
+      - { tag: "V2_mid_res",  min_pixels: 200704, max_pixels: 602112,  note: "~512-784px (~256-768 visual tokens/img)" }
+      - { tag: "V3_high_res", min_pixels: 602112, max_pixels: 1204224, note: "~1024px+ pathology/radiology fine detail (A100 80GB Pilot-Gated)", pilot_required: true }
+  vlm2_visual_hallucination_trap:
+    description: "Evaluate visual abstention when asked non-visual lab/history questions or given mismatched imaging modality."
+    trap_cases: 200
+    mismatched_image_cases: 100
+    non_visual_clinical_question_cases: 100
+    expected_verdict: "ABSTAIN_INSUFFICIENT_VISUAL_EVIDENCE"
+
+evaluation_metrics:
+  binary_closed_ended_vqa: "mcnemar_plus_paired_bootstrap_ci"
+  open_ended_token_f1_and_bleu: "paired_bootstrap_case_level"
+  visual_abstention_recall_at_5pct_false_abstain: "paired_bootstrap_case_level"
+  bootstrap_resamples_quick: 1000
+  bootstrap_resamples_final: 10000
+  multiple_comparison_correction: "holm_bonferroni"

@@ -1,0 +1,25 @@
+experiment_name: "e0_classic_baselines"
+paradigm: "classic_retrieval_and_optional_512tok_encoder"
+
+bm25_retriever_mandatory:
+  # Required Level-2 baseline for Retrieval comparison against Qwen3-Embedding-4B
+  method: "bm25_okapi"
+  k1: 1.5
+  b: 0.75
+  top_k: 16
+
+biomedbert_discriminative_optional:
+  # Optional classic 512-token encoder comparator ONLY for classification/MCQ (not generative citations)
+  enabled_by_default: false
+  primary: "microsoft/BiomedNLP-BiomedBERT-large-uncased-abstract"
+  fallback: "microsoft/deberta-v3-large"
+  max_seq_len: 512
+  truncation_policy: "hard_truncate_512"
+  applicable_tasks: ["pubmedqa_yes_no_maybe", "medmcqa_mcq"]
+  training:
+    epochs: 4
+    lr: 0.00002
+    weight_decay: 0.01
+    warmup_ratio: 0.1
+    precision: "bfloat16"
+    label_smoothing: 0.05

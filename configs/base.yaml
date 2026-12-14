@@ -1,0 +1,271 @@
+project:
+  name: "Clinical Decision Support & Anti-Hallucination Biomedical RAG x A100 80GB Web Lab"
+  module_id: "MODULE-NLP-BIOMED-01"
+  station_id: "CDS-BIOMED-A100-01"
+  spec_version: "2.1"
+  readiness_status: "implementation_readiness_review_pending_live_preflight_and_pilot"
+  seed: 42
+  disclaimer: "CLINICAL DECISION SUPPORT RESEARCH PROTOTYPE — NOT A CERTIFIED MEDICAL DEVICE"
+
+paths:
+  datasets_root: "datasets"
+  artifacts_root: "artifacts"
+  env_dir: "artifacts/env"
+  manifests_dir: "artifacts/manifests"
+  indices_dir: "artifacts/indices"
+  checkpoints_dir: "artifacts/checkpoints"
+  runs_dir: "artifacts/runs"
+  mlflow_dir: "artifacts/mlruns"
+  reports_dir: "artifacts/reports"
+  media_kit_dir: "artifacts/media_kit"
+  exports_dir: "artifacts/exports"
+
+curriculum_tiers:
+  level1_core:
+    name: "Level 1 — CORE: NLP Fine-Tuning Fundamentals (Mandatory)"
+    notebooks: ["NB00", "NB01", "NB03", "NB06", "NB07"]
+    primary_model: "Qwen/Qwen3.5-9B"
+    baseline_model: "Qwen/Qwen3.5-4B"
+    required_methods: ["base_eval", "bf16_lora_sft", "qlora_4bit_comparator", "student_hyperparam_sensitivity"]
+  level2_advanced:
+    name: "Level 2 — ADVANCED: Biomedical RAG, DPO Alignment & Anti-Hallucination (A100 Core)"
+    notebooks: ["NB02", "NB05"]
+    required_methods: ["bm25", "qwen3_embedding_4b", "qwen3_reranker_4b_pretrained", "sft_plus_dpo_9b", "abstention_gate", "ablation_a0_to_a6"]
+  level3_research:
+    name: "Level 3 — RESEARCH: Large-Model 80GB Optimization & Frontier Scale (Pilot-Gated)"
+    notebooks: ["NB04"]
+    pilot_gated: true
+    showcase_pillars: ["model_scale_9b_vs_27b", "fine_tuning_depth_lora_vs_fullft", "context_length_2k_to_16k", "training_efficiency_vram_power_ttt"]
+    primary_a100_showcase_anchor: "qwen35_27b_bf16_lora_sft"  # Prioritized to guarantee A100 80GB differentiation if 9B Full-FT fails pilot
+    require_at_least_one_80gb_differentiating_workload_passed_pilot: true
+    workloads: ["qwen35_27b_bf16_lora_sft", "qwen35_9b_full_ft_bf16", "qwen35_27b_dpo", "qwen35_35b_a3b_moe_probe", "context_2k_to_16k", "kernel_ablation", "vllm_hbm2e_benchmark"]
+  level3_optional_track_c_vlm:
+    name: "Level 3 — OPTIONAL TRACK C: Multimodal Clinical VLM Extension (Toggleable)"
+    enabled_by_default: false
+    notebooks: ["NB08"]
+    config: "configs/experiments/e4_multimodal_clinical_vlm.yaml"
+    base_model: "Qwen/Qwen3.5-9B"
+    datasets: ["flaviagiammarino/path-vqa", "flaviagiammarino/vqa-rad"]
+    optional_large_dataset: "xmcmic/PMC-VQA"
+
+pilot_budget_policy:
+  # Never hardcode unverified total wall-clock promises; derive runtime budgets from pilot measurements in NB00/NB04.
+  require_pilot_before_full_run: true
+  pilot_steps: 20
+  pilot_sequence_lengths: [2048, 4096, 8192, 16384]
+  record_stage_timings:
+    - "download_s"
+    - "quality_audit_and_dedup_s"
+    - "corpus_indexing_s"
+    - "training_s"
+    - "dpo_ref_precompute_and_train_s"
+    - "evaluation_s"
+    - "media_kit_export_s"
+  modes:
+    pilot_and_core:
+      description: "Stratified core training subset sized dynamically from pilot sec/step to fit a single Web Lab session safely."
+      medmcqa_train_cap: 40000
+      pubmedqa_artificial_train_cap: 25000
+      ragbench_dpo_pair_cap: 5000
+      trec_covid_corpus_limit: null  # Always index 100% of 171,332 CORD-19 articles
+      locked_test_full: true
+    full_scale:
+      description: "Full-scale run across all audited training rows (runtime projected explicitly from pilot throughput)."
+      medmcqa_train_cap: null
+      pubmedqa_artificial_train_cap: null
+      ragbench_dpo_pair_cap: null
+      trec_covid_corpus_limit: null
+      locked_test_full: true
+
+sources:
+  medmcqa:
+    name: "MedMCQA — Multi-Subject Clinical QA & Explanations (21 Specialties)"
+    hf_repo: "openlifescienceai/medmcqa"
+    url: "https://huggingface.co/datasets/openlifescienceai/medmcqa"
+    license: "Apache-2.0"
+    data_tier: "human_exam_curated"
+    approx_rows: 194000
+    citation: "Pal et al., MedMCQA, CHIL 2022."
+  pubmedqa:
+    name: "PubMedQA — Biomedical Evidence Reasoning (Strictly Separated Sub-Splits)"
+    hf_repo: "qiaojin/PubMedQA"
+    url: "https://huggingface.co/datasets/qiaojin/PubMedQA"
+    license: "MIT"
+    sub_splits_policy:
+      pqa_artificial:
+        approx_rows: 211269
+        data_tier: "synthetic_heuristic"
+        allowed_roles: ["train_sft_auxiliary"]
+        ablation_tag_required: true
+      pqa_labeled:
+        approx_rows: 1000
+        data_tier: "expert_clinician_annotated"
+        allowed_roles: ["val_calib", "locked_test", "showcase_pool"]
+        never_in_train: true
+      pqa_unlabeled:
+        approx_rows: 61249
+        data_tier: "unlabeled_abstracts"
+        allowed_roles: ["retrieval_corpus_optional_only"]
+        never_in_sft: true
+    citation: "Jin et al., PubMedQA, EMNLP 2019."
+  ragbench_biomed:
+    name: "RAGBench (Biomedical Subsets: pubmedqa, covidqa — TRACe Sentence-Level Labels)"
+    hf_repo: "galileo-ai/ragbench"
+    configs: ["pubmedqa", "covidqa"]
+    url: "https://huggingface.co/datasets/galileo-ai/ragbench"
+    license: "CC-BY-4.0"
+    data_tier: "rag_evaluation_and_preference_source"
+    citation: "Friel, Belyi & Sanyal, RAGBench, arXiv:2407.11005, 2024."
+  trec_covid:
+    name: "BEIR / TREC-COVID — 171K CORD-19 Biomedical Corpus & Qrels"
+    hf_repo: "BeIR/trec-covid"
+    url: "https://huggingface.co/datasets/BeIR/trec-covid"
+    license: "CC-BY-SA-4.0"
+    approx_corpus_docs: 171332
+    citation: "Voorhees et al., SIGIR Forum 2020; Thakur et al., BEIR, NeurIPS 2021."
+  medqa_usmle:
+    name: "MedQA-USMLE (4-Options) — Independent Track-A Parametric Clinical Gold Test"
+    hf_repo: "GBaker/MedQA-USMLE-4-options"
+    url: "https://huggingface.co/datasets/GBaker/MedQA-USMLE-4-options"
+    license: "CC-BY-4.0"
+    data_tier: "expert_licensing_exam"
+    approx_rows: 12723
+    citation: "Jin et al., Applied Sciences 2021."
+  path_vqa_optional_track_c:
+    name: "PathVQA — Pathology Slide Medical VQA (Optional Track C VLM)"
+    hf_repo: "flaviagiammarino/path-vqa"
+    url: "https://huggingface.co/datasets/flaviagiammarino/path-vqa"
+    license: "MIT"
+    data_tier: "multimodal_clinical_vqa"
+    approx_rows: 32600
+    optional_track_c: true
+    citation: "He et al., PathVQA: 30000+ Questions for Medical Visual Question Answering, arXiv:2003.10286, 2020."
+  vqa_rad_optional_track_c:
+    name: "VQA-RAD — Clinician Radiology CT/MRI/X-ray VQA (Optional Track C VLM)"
+    hf_repo: "flaviagiammarino/vqa-rad"
+    url: "https://huggingface.co/datasets/flaviagiammarino/vqa-rad"
+    license: "CC0-1.0"
+    data_tier: "multimodal_clinical_vqa"
+    approx_rows: 2248
+    optional_track_c: true
+    citation: "Lau et al., A dataset of clinically generated visual questions and answers about radiology images, Scientific Data 2018."
+
+data_quality_audit:
+  checks:
+    - "invalid_or_missing_qa_fields"
+    - "empty_or_short_context"
+    - "label_choice_consistency"
+    - "token_length_distribution_percentiles"
+    - "class_imbalance_report"
+    - "source_attribution_completeness"
+    - "synthetic_vs_expert_origin_tagging"
+    - "duplicate_or_contradictory_dpo_pairs"
+
+split_policy:
+  # 3-tier deduplication + cross-dataset specialty & document/query leakage governance
+  exact_hash_algo: "sha256"
+  minhash_num_perm: 128
+  minhash_jaccard_threshold: 0.85
+  embedding_cosine_dedup_threshold: 0.96
+  dedup_embedding_model: "Qwen/Qwen3-Embedding-0.6B"
+
+  # Global cross-dataset Zero-Day Specialty exclusion applied across MedMCQA + PubMedQA + RAGBench Train/Val!
+  global_specialty_exclusion:
+    manifest_file: "artifacts/manifests/global_specialty_exclusion_manifest.json"
+    held_out_specialty_keywords:
+      - "pharmacology"
+      - "psychiatry"
+      - "forensic"
+    apply_mesh_and_classifier_filter_across_all_train_datasets: true
+
+  # Strict query/document/PMID isolation
+  enforce_disjoint_queries: true          # Train_Query ∩ Val_Query ∩ Locked_Test_Query == ∅
+  enforce_pmid_dedup_across_splits: true
+  exclude_test_qrels_from_hard_negative_mining: true
+
+  # Separate Showcase Pool from Locked Test (Locked Test is NEVER used for UI/compare tuning!)
+  pubmedqa_labeled_partition:
+    stratify_by: "final_decision"  # Stratify across yes / no / maybe
+    enforce_zero_duplicate_and_pmid_overlap_across_partitions: true
+    val_calib: 300
+    showcase_pool: 200
+    locked_test: 500
+    locked_test_sample_size_warning: "N=500 yields ~+/-3.8% binomial 95% CI width; never over-interpret small non-significant deltas."
+  block_locked_test_access_in_interactive_ui: true
+  showcase_pool_manifest: "artifacts/manifests/biomed_showcase_pool_v1.json"
+  locked_test_manifest: "artifacts/manifests/biomed_locked_test_v1.json"
+
+  abstention_trap:
+    total_cases: 400
+    missing_evidence_cases: 250
+    conflicting_evidence_cases: 150
+  evidence_depth_buckets:
+    shallow_max_tokens: 512
+    medium_max_tokens: 2048
+    deep_max_tokens: 8192
+    ultra_deep_max_tokens: 16384
+
+evaluation_tracks:
+  # Strictly separates closed-book clinical knowledge from open-book evidence-grounded RAG!
+  track_a_parametric_clinical_qa:
+    datasets: ["GBaker/MedQA-USMLE-4-options", "openlifescienceai/medmcqa (Known & Zero-Day)"]
+    require_trec_covid_pmid_citation: false
+    primary_metrics: ["accuracy", "zero_day_specialty_accuracy", "ece", "json_schema_validity"]
+  track_b_grounded_biomedical_rag:
+    datasets: ["qiaojin/PubMedQA (pqa_labeled)", "galileo-ai/ragbench (pubmedqa, covidqa)", "BeIR/trec-covid", "Abstention Trap 400"]
+    require_evidence_citation: true
+    evidence_quality_tiers:
+      tier1_citation_validity:
+        primary: "exact_substring_in_cited_doc"
+        secondary: "fuzzy_match_ratio_ge_0_90"
+      tier2_claim_faithfulness:
+        methods: ["trace_ground_truth", "nli_entailment_verifier", "human_audit_sample_50"]
+      tier3_clinical_correctness:
+        methods: ["expert_label_match", "asymmetric_clinical_safety_cost"]
+  statistical_rigor:
+    bootstrap_unit: "query_or_case_level_never_document_level"
+    require_identical_paired_query_set_across_a0_to_a6: true
+    bootstrap_resamples_quick: 1000
+    bootstrap_resamples_final_report: 10000
+    confidence_level: 0.95
+    multiple_comparison_correction: "holm_bonferroni"
+    metric_to_test_mapping:
+      binary_paired_accuracy_or_exact_match: "mcnemar_plus_paired_bootstrap_ci"
+      binary_exact_citation_validity: "mcnemar_for_validity_and_bootstrap_for_rate_delta"
+      ranking_ndcg10_mrr_recall_k: "paired_bootstrap_only_never_mcnemar"
+      continuous_faithfulness_and_safety_cost: "paired_bootstrap"
+      latency_and_throughput: "paired_bootstrap_or_repeated_run_distribution"
+
+calibration_policy:
+  calibrated_on_split: "validation_only"
+  max_false_abstention_rate: 0.05
+  unsafe_hallucination_cost_weight: 20.0
+  wrong_clinical_decision_cost_weight: 10.0
+  false_abstention_cost_weight: 1.0
+  exact_substring_primary: true
+  secondary_fuzzy_ratio: 0.90
+
+output_contract:
+  strict_json_schema_version: "clinical_cds_v2"
+  track_a_required_fields:
+    - "eval_track"
+    - "answer_choice"
+    - "clinical_rationale"
+    - "confidence"
+  track_b_required_fields:
+    - "eval_track"
+    - "verdict"
+    - "answer_choice"
+    - "clinical_rationale"
+    - "citations"
+    - "evidence_sufficiency"
+    - "abstain_flag"
+    - "confidence"
+  allowed_verdicts:
+    - "SUPPORTED_YES"
+    - "SUPPORTED_NO"
+    - "SUPPORTED_OPTION"
+    - "ABSTAIN_INSUFFICIENT_EVIDENCE"
+    - "ABSTAIN_CONFLICTING_EVIDENCE"
+    - "SUPPORTED_VISUAL_FINDING"
+    - "ABSTAIN_INSUFFICIENT_VISUAL_EVIDENCE"

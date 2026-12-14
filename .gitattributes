@@ -1,0 +1,7 @@
+# Enforce Unix LF line endings for shell scripts so Windows -> GitHub -> Linux Web Lab never hits \r errors.
+*.sh text eol=lf
+*.py text eol=lf
+*.yaml text eol=lf
+*.yml text eol=lf
+*.md text eol=lf
+*.ipynb text eol=lf

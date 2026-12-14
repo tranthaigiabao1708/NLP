@@ -1,0 +1,66 @@
+experiment_name: "e3_benchmark_gpu_efficiency_and_vram_wall"
+fairness_controls:
+  warmup_steps: 5
+  measured_steps: 20
+  cuda_synchronize: true
+  nvml_poll_interval_ms: 200
+  fair_cpu_threads: "all_physical_cores"
+  explicit_extrapolation_label_if_capped: true
+  measure_both_allocated_and_reserved_gib: true
+
+gpu_efficiency_telemetry:
+  # Core AI Engineer training observability metrics logged per run (MLflow + metrics.jsonl)
+  metrics:
+    - "samples_per_sec"
+    - "tokens_per_sec"
+    - "gpu_utilization_pct"
+    - "peak_vram_allocated_gib"
+    - "peak_vram_reserved_gib"
+    - "train_loss_curve"
+    - "val_loss_curve"
+    - "gradient_norm"
+    - "gpu_power_w_avg_and_peak"
+    - "gpu_energy_wh_and_cost_usd_est"
+    - "time_to_target_metric_s"
+
+quality_vs_compute_budget_chart:
+  x_axis_options: ["gpu_compute_time_min", "training_steps"]
+  y_axis_options: ["val_loss", "val_clinical_accuracy"]
+  compared_curves: ["base_a0", "qlora_4bit_a2", "bf16_lora_a1", "full_ft_9b", "bf16_lora_27b"]
+  strictly_measured_only: true
+
+vram_capacity_reference_lines:
+  # Explicitly distinguish decimal GB spec marketing labels from exact binary GiB ceilings
+  - { label: "8 GB Laptop GPU",       gb_decimal: 8.0,  gib_binary: 7.45,  source: "NVIDIA Spec Reference" }
+  - { label: "16 GB Mid-Range GPU",   gb_decimal: 16.0, gib_binary: 14.90, source: "NVIDIA Spec Reference" }
+  - { label: "24 GB Workstation GPU", gb_decimal: 24.0, gib_binary: 22.35, source: "NVIDIA Spec Reference" }
+  - { label: "40 GB A100 40GB",       gb_decimal: 40.0, gib_binary: 37.25, source: "NVIDIA Spec Reference" }
+  - { label: "80 GB A100 PCIe 80GB",  gb_decimal: 80.0, gib_binary: 74.51, source: "Measured Host Hardware" }
+
+training_kernel_ablation:
+  model_id: "Qwen/Qwen3.5-9B"
+  seq_len: 4096
+  batch_size: 2
+  variants:
+    - { tag: "fp32_eager",         dtype: "float32",  fa2: false, fla: false, liger: false }
+    - { tag: "bf16_sdpa",          dtype: "bfloat16", fa2: false, fla: true,  liger: false }
+    - { tag: "bf16_fa2_fla_liger", dtype: "bfloat16", fa2: true,  fla: true,  liger: true  }
+
+pilot_oom_wall_probes:
+  # Progressive sequence-length pilot (2K -> 4K -> 8K -> 16K) before committing large runs
+  - { tag: "qwen35_4b_bf16_lora",     model_id: "Qwen/Qwen3.5-4B",       mode: "bf16_lora",   seq_lens: [2048, 4096],              batches: [1, 2, 4, 8] }
+  - { tag: "qwen35_9b_bf16_lora",     model_id: "Qwen/Qwen3.5-9B",       mode: "bf16_lora",   seq_lens: [2048, 4096, 8192, 16384], batches: [1, 2, 4] }
+  - { tag: "qwen35_9b_full_ft_bf16",  model_id: "Qwen/Qwen3.5-9B",       mode: "full_ft",     seq_lens: [2048, 4096],              batches: [1, 2] }
+  - { tag: "qwen35_27b_bf16_lora",    model_id: "Qwen/Qwen3.5-27B",      mode: "bf16_lora",   seq_lens: [2048, 4096, 8192, 16384], batches: [1, 2] }
+  - { tag: "qwen35_27b_dpo_pilot",    model_id: "Qwen/Qwen3.5-27B",      mode: "bf16_dpo",    seq_lens: [2048, 4096],              batches: [1] }
+  - { tag: "qwen35_35b_a3b_optional", model_id: "Qwen/Qwen3.5-35B-A3B",  mode: "bf16_lora",   seq_lens: [2048, 4096],              batches: [1], optional: true }
+  - { tag: "qwen3_embed_4b_batch",    model_id: "Qwen/Qwen3-Embedding-4B", mode: "contrastive", seq_lens: [512],                   batches: [32, 64, 128, 256, 512] }
+
+inference_hbm2e_benchmark:
+  engine: "vllm"
+  models: ["Qwen/Qwen3.5-9B", "Qwen/Qwen3.5-27B"]
+  optional_models: ["Qwen/Qwen3.5-35B-A3B"]
+  prompt_len: 4096
+  max_new_tokens: 256
+  batch_sizes: [1, 8, 32, 64]
+  metrics: ["ttft_ms", "tpot_ms", "total_output_tokens_per_sec", "peak_vram_allocated_gib", "peak_vram_reserved_gib", "gpu_power_w"]

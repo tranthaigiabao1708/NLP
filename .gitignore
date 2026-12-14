@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+*.egg-info/
+.venv/
+venv/
+
+# Large datasets, indices, checkpoints, MLflow & generated media
+datasets/
+artifacts/checkpoints/
+artifacts/indices/
+artifacts/runs/
+artifacts/mlruns/
+artifacts/media_kit/
+artifacts/exports/
+*.pt
+*.pth
+*.safetensors
+*.bin
+*.faiss
+*.parquet
+*.tar
+*.tar.gz
+*.zip
+
+# Jupyter
+.ipynb_checkpoints/
+
+# OS
+.DS_Store
+Thumbs.db

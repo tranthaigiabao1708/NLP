@@ -1,0 +1,102 @@
+profile_name: "profile_a100_40gb"
+target_gpu_class: "NVIDIA A100 40GB (Fallback Profile — 40 GB / ~37.3 GiB HBM2, 1,555 GB/s, SM80)"
+compatible_variants:
+  - "NVIDIA A100-PCIE-40GB"
+  - "NVIDIA A100-SXM4-40GB"
+  - "NVIDIA A100 40GB PCIe"
+min_vram_gib: 36.0
+vram_reference_gb_decimal: 40.0
+vram_reference_gib_binary: 37.3
+hbm_bandwidth_gbps: 1555
+bf16_tflops_dense: 312
+sm_arch_min: 80
+
+model_preflight_gate:
+  verify_hf_revision_sha: true
+  inspect_config_and_module_tree: true
+  auto_detect_vision_exclusion_modules: true
+  verify_dtype_and_kernel_dispatch: ["bfloat16", "flash_attention_2", "flash_linear_attention", "liger_kernel"]
+  run_forward_backward_smoke_test: true
+  measure_peak_allocated_and_reserved_gib: true
+  pilot_admission_gate:
+    role: "admission_gate_only_not_full_training_guarantee"
+    minimum_free_vram_gib: 35.0
+    safety_margin_gib: 4.0
+    target_reserved_ceiling_gib_on_clean_40gb: 35.0
+    pass_formula: "peak_reserved_gib <= (runtime_free_vram_gib - safety_margin_gib) and no_oom and optimizer_step_succeeds"
+
+precision:
+  amp_dtype: "bfloat16"
+  allow_tf32: true
+  use_flash_attention_2: true
+  use_flash_linear_attention: true
+  use_causal_conv1d: true
+  use_liger_kernel: true
+
+dataloader:
+  num_workers: 6
+  pin_memory: true
+  persistent_workers: true
+  prefetch_factor: 2
+
+capabilities:
+  enable_level1_core: true
+  enable_level2_advanced_rag_dpo_9b: true
+  enable_qwen35_9b_full_ft: false
+  enable_qwen35_27b_bf16_lora: false
+  enable_qwen35_27b_dpo: false
+  enable_qwen35_35b_a3b_moe_probe: false
+  enable_16k_context_training: false
+  enable_32k_oom_probe: false
+
+workloads:
+  qwen3_embedding_4b:
+    batch_ladder: [32, 64, 128]
+    native_max_batch_no_gradcache: 64
+    gradcache_chunk_size: 16
+    production_hardneg_batch_size: 32
+    grad_accum: 2
+    max_seq_len: 512
+    gradient_checkpointing: true
+
+  qwen3_reranker_4b:
+    inference_batch_size: 32
+    max_seq_len: 1024
+    fine_tune_optional: false
+
+  qwen35_4b_bf16_lora:
+    batch_size: 4
+    grad_accum: 8
+    max_seq_len: 4096
+    gradient_checkpointing: true
+
+  qwen35_9b_bf16_lora_core:
+    batch_size: 2
+    grad_accum: 16
+    max_seq_len: 4096
+    gradient_checkpointing: true
+
+  qwen35_9b_context_ladder:
+    512:  { batch_size: 8, grad_accum: 4, gradient_checkpointing: true }
+    2048: { batch_size: 4, grad_accum: 8, gradient_checkpointing: true }
+    4096: { batch_size: 2, grad_accum: 16, gradient_checkpointing: true }
+    8192: { batch_size: 1, grad_accum: 32, gradient_checkpointing: true, pilot_required: true }
+
+  qwen35_9b_dpo_level2:
+    reference_strategy: "merge_sft_then_fresh_dpo_lora"
+    precompute_ref_log_probs: true
+    lora_r: 32
+    lora_alpha: 64
+    optimizer: "adamw_bnb_8bit"
+    batch_size: 1
+    grad_accum: 16
+    max_length: 2048
+    max_prompt_length: 1536
+    gradient_checkpointing: true
+
+  vllm_eval:
+    gpu_memory_utilization: 0.85
+    max_model_len: 8192
+    max_num_seqs: 24
+    dtype: "bfloat16"
+    enforce_eager: false

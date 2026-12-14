@@ -1,0 +1,63 @@
+experiment_name: "e1_retrieval_qwen3_batch_wall"
+curriculum_tier: "level2_advanced"
+paradigm: "biomedical_two_stage_neural_retrieval"
+
+leakage_guards:
+  enforce_disjoint_queries: true
+  exclude_test_qrels_from_hard_negative_mining: true
+  corpus_eval_only_flag: "TREC-COVID qrels reserved strictly for evaluation; training queries come only from audited Train splits."
+
+bi_encoder:
+  model_id: "Qwen/Qwen3-Embedding-4B"
+  stress_probe_model_id: "Qwen/Qwen3-Embedding-8B"
+  license: "Apache-2.0"
+  max_seq_len: 512
+  eval_max_seq_len: 2048
+  matryoshka_dims: [256, 512, 1024, 2560]
+  pooling: "last_token"
+  normalize_embeddings: true
+  loss: "infonce_in_batch_plus_hard_negatives"
+  temperature: 0.02
+  hard_negative_mining:
+    method: "gpu_faiss_round2_mined_train_queries_only"
+    margin_filter_max_pos_ratio: 0.95
+  contrastive_batch_wall_ladder:
+    - { tag: "B32_laptop_tier",     batch_size: 32,  use_gradcache: false, pairs_mode: "query_pos_only" }
+    - { tag: "B64_24gb_edge",       batch_size: 64,  use_gradcache: false, pairs_mode: "query_pos_only" }
+    - { tag: "B128_a100_native",    batch_size: 128, use_gradcache: false, pairs_mode: "query_pos_only" }
+    - { tag: "B256_a100_gradcache", batch_size: 256, use_gradcache: true, gradcache_chunk: 32, pairs_mode: "query_pos_only" }
+    - { tag: "B512_a100_80gb",      batch_size: 512, use_gradcache: true, gradcache_chunk: 32, pairs_mode: "query_pos_only" }
+  production_hard_negative_run:
+    batch_size_queries: 64
+    negatives_per_query: 7
+    use_gradcache: true
+    gradcache_chunk: 32
+  training:
+    epochs: 2
+    lr: 0.00002
+    weight_decay: 0.01
+    warmup_ratio: 0.05
+    lora_r: 32
+    lora_alpha: 64
+    target_modules_verified_in_preflight: true
+
+reranker:
+  model_id: "Qwen/Qwen3-Reranker-4B"
+  license: "Apache-2.0"
+  mode: "pretrained_off_the_shelf"  # Used directly for Ablation A6 (Reranker ON/OFF) without unnecessary training overhead
+  fine_tune_optional: true
+  max_seq_len: 1024
+  candidate_top_k_in: 50
+  reranked_top_k_out: 16
+  ablation_a6_strict_controls:
+    freeze_hf_revision_sha: true
+    freeze_prompt_template_sha256: true
+    freeze_candidate_pool_from_same_bi_encoder: true
+    freeze_top_k_in_and_out: [50, 16]
+    evaluate_on_identical_paired_queries: true
+
+faiss_index:
+  corpus_source: "BeIR/trec-covid"
+  index_type: "IndexFlatIP"
+  use_gpu_index: true
+  fp16_vectors_on_gpu: true
