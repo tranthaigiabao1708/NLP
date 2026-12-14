@@ -70,6 +70,7 @@ class TestConfigsSchemasAndNotebooks(unittest.TestCase):
             peak_vram_allocated_gib=24.2,
             peak_vram_reserved_gib=27.8,
             precision="bfloat16",
+            kernels_verified={"transformers_version": "5.25.1", "bf16_supported": True},
             split_manifest_sha256="2" * 64,
             global_specialty_exclusion_sha256="3" * 64,
         )

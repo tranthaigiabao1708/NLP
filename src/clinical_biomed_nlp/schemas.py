@@ -230,7 +230,7 @@ class CheckpointMeta(BaseModel):
     peak_vram_allocated_gib: float
     peak_vram_reserved_gib: float
     precision: str
-    kernels_verified: dict[str, bool] = Field(default_factory=dict)
+    kernels_verified: dict[str, Any] = Field(default_factory=dict)
     split_manifest_sha256: str
     global_specialty_exclusion_sha256: str
     calibration: dict[str, Any] = Field(default_factory=dict)
