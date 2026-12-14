@@ -148,7 +148,48 @@ def parse_clinical_json_output(
     if not isinstance(obj, dict):
         return None, False, "Parsed JSON root is not an object"
 
-    obj.setdefault("eval_track", expected_track)
+    valid_tracks = {
+        "track_a_parametric_clinical_qa",
+        "track_b_grounded_biomedical_rag",
+        "track_c_multimodal_clinical_vlm",
+    }
+    if obj.get("eval_track") not in valid_tracks:
+        obj["eval_track"] = expected_track
+
+    if obj.get("evidence_sufficiency") is not None:
+        ev_norm = str(obj["evidence_sufficiency"]).strip().upper().replace(" ", "_")
+        if ev_norm in {"SUFFICIENT", "INSUFFICIENT", "CONFLICTING", "NOT_APPLICABLE"}:
+            obj["evidence_sufficiency"] = ev_norm
+        elif "CONFLICT" in ev_norm:
+            obj["evidence_sufficiency"] = "CONFLICTING"
+        elif "INSUFF" in ev_norm:
+            obj["evidence_sufficiency"] = "INSUFFICIENT"
+        elif "SUFF" in ev_norm:
+            obj["evidence_sufficiency"] = "SUFFICIENT"
+        else:
+            obj["evidence_sufficiency"] = "NOT_APPLICABLE"
+
+    if obj.get("answer_choice") is None:
+        obj["answer_choice"] = "abstain" if obj.get("abstain_flag") else ""
+    else:
+        obj["answer_choice"] = str(obj["answer_choice"]).strip()
+
+    if obj.get("clinical_rationale") is None:
+        obj["clinical_rationale"] = ""
+    else:
+        obj["clinical_rationale"] = str(obj["clinical_rationale"])
+
+    if obj.get("confidence") is None:
+        obj["confidence"] = 0.5
+    else:
+        try:
+            c_val = float(obj["confidence"])
+            if c_val > 1.0 and c_val <= 100.0:
+                c_val = c_val / 100.0
+            obj["confidence"] = max(0.0, min(1.0, c_val))
+        except Exception:
+            obj["confidence"] = 0.5
+
     raw_cites = obj.get("citations") or []
     parsed_cites = []
     if isinstance(raw_cites, list):

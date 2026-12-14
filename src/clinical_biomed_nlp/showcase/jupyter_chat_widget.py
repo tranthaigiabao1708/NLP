@@ -182,4 +182,4 @@ def display_jupyter_chat_widget(engine: LiveClinicalChatEngine) -> Any:
         ]
     )
     display(controls)
-    return controls
+    return None

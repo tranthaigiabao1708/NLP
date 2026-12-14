@@ -34,7 +34,7 @@ def _generate_predictions_hf(
     base_model_id: str,
     checkpoint_dir: str | Path | None,
     cases: list[dict[str, Any]],
-    max_new_tokens: int = 256,
+    max_new_tokens: int = 512,
     batch_size: int = 8,
 ) -> dict[str, dict[str, Any]]:
     from transformers import AutoModelForCausalLM, AutoTokenizer  # type: ignore

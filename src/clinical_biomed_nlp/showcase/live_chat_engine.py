@@ -375,7 +375,7 @@ class LiveClinicalChatEngine:
         system_prompt: str,
         user_prompt: str,
         evidence_docs: list[dict[str, Any]],
-        max_new_tokens: int = 320,
+        max_new_tokens: int = 512,
         image_path: Path | None = None,
         include_history: bool = True,
     ) -> dict[str, Any]:
@@ -489,7 +489,7 @@ class LiveClinicalChatEngine:
         use_reranker: bool = False,
         custom_context_text: str | None = None,
         preset_docs: list[dict[str, Any]] | None = None,
-        max_new_tokens: int = 320,
+        max_new_tokens: int = 512,
         image_path: str | Path | None = None,
     ) -> dict[str, Any]:
         """Execute one live clinical Q&A turn (Single Chat or Side-by-Side Base A0 vs Aligned)."""

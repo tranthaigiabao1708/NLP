@@ -141,6 +141,13 @@ class TestRetrievalAndTraining(unittest.TestCase):
         self.assertEqual(parsed.verdict, "SUPPORTED_YES")  # type: ignore[union-attr]
         self.assertEqual(len(parsed.citations), 1)  # type: ignore[union-attr]
 
+        # Title-case Qwen3.5 literals ("Track B", "Insufficient") must normalize cleanly
+        qwen_raw = '{"eval_track":"Track B","verdict":"ABSTAIN_CONFLICTING_EVIDENCE","answer_choice":"maybe","clinical_rationale":"Conflicting findings.","citations":[],"evidence_sufficiency":"Insufficient","abstain_flag":true,"confidence":0.3}'
+        parsed_q, ok_q, err_q = parse_clinical_json_output(qwen_raw, expected_track="track_b_grounded_biomedical_rag")
+        self.assertTrue(ok_q, err_q)
+        self.assertEqual(parsed_q.eval_track, "track_b_grounded_biomedical_rag")  # type: ignore[union-attr]
+        self.assertEqual(parsed_q.evidence_sufficiency, "INSUFFICIENT")  # type: ignore[union-attr]
+
         # Malformed JSON must cleanly return ok=False
         _, ok_bad, err_bad = parse_clinical_json_output("not json at all", expected_track="track_a_parametric_clinical_qa")
         self.assertFalse(ok_bad)

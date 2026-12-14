@@ -371,7 +371,12 @@ def evaluate_dual_track_predictions(
         conf = float(out.get("confidence", 0.5))
 
         if track == "track_a_parametric_clinical_qa":
-            is_corr = 1.0 if (json_ok and ans == gold_ans) else 0.0
+            norm_ans = ans
+            if len(gold_ans) == 1 and gold_ans in "abcde" and len(norm_ans) > 1:
+                m_opt = re.match(r"^(?:option\s+)?\(?([a-e])\)?(?:[\.\:\)\s]|$)", norm_ans)
+                if m_opt:
+                    norm_ans = m_opt.group(1)
+            is_corr = 1.0 if (json_ok and norm_ans == gold_ans) else 0.0
             track_a_correct.append(is_corr)
             track_a_confs.append(conf)
             track_a_json_valid.append(1.0 if json_ok else 0.0)
