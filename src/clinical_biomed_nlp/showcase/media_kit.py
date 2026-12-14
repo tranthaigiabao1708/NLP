@@ -8,6 +8,7 @@ Enforces Spec v2.1:
 
 from __future__ import annotations
 
+import base64
 import html
 import json
 import zipfile
@@ -266,9 +267,16 @@ def render_showcase_html(
             """
         )
 
-    charts_html = "".join(
-        f'<div class="chart"><img src="{html.escape(fn)}" alt="{html.escape(fn)}"/></div>' for fn in chart_filenames
-    )
+    chart_tags = []
+    for fn in chart_filenames:
+        candidate = output_html.parent / fn
+        if candidate.exists():
+            b64 = base64.b64encode(candidate.read_bytes()).decode("ascii")
+            src_attr = f"data:image/png;base64,{b64}"
+        else:
+            src_attr = html.escape(fn)
+        chart_tags.append(f'<div class="chart"><img src="{src_attr}" alt="{html.escape(fn)}"/></div>')
+    charts_html = "".join(chart_tags)
     body = f"""<!doctype html>
 <html lang="en">
 <head>

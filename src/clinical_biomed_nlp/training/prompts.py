@@ -94,6 +94,36 @@ def build_gold_target_json(record: dict[str, Any]) -> str:
     return json.dumps(payload, ensure_ascii=False)
 
 
+def render_chat_prompt(
+    tokenizer_or_processor: Any,
+    messages: list[dict[str, Any]],
+    *,
+    add_generation_prompt: bool = True,
+    enable_thinking: bool = False,
+) -> str:
+    """Render chat messages while disabling Qwen3.5 default thinking mode for strict JSON latency/validity."""
+    if hasattr(tokenizer_or_processor, "apply_chat_template"):
+        try:
+            return str(
+                tokenizer_or_processor.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=add_generation_prompt,
+                    enable_thinking=enable_thinking,
+                )
+            )
+        except TypeError:
+            return str(
+                tokenizer_or_processor.apply_chat_template(
+                    messages,
+                    tokenize=False,
+                    add_generation_prompt=add_generation_prompt,
+                )
+            )
+    parts = [f"{m.get('role', 'user').upper()}:\n{m.get('content', '')}" for m in messages]
+    return "\n\n".join(parts) + "\n"
+
+
 def parse_clinical_json_output(
     raw_text: str,
     *,
@@ -101,6 +131,8 @@ def parse_clinical_json_output(
 ) -> tuple[ClinicalModelOutput | None, bool, str | None]:
     """Parse and strictly validate LLM output against ClinicalModelOutput (clinical_cds_v2)."""
     text = (raw_text or "").strip()
+    # Strip any residual <think>...</think> reasoning wrapper if emitted
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.DOTALL).strip()
     # Strip optional code fences if emitted
     fenced = re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, flags=re.DOTALL)
     candidate = fenced.group(1) if fenced else text

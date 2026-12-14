@@ -100,15 +100,14 @@ Sau khi `NB07` hoặc `run_full_nlp_pipeline.sh` hoàn tất, tải ngay tệp d
 
 Sau khi đã có checkpoint (từ `NB03` / `NB05` / `NB08`), bạn có thể trò chuyện & kiểm thử chống ảo giác trực tiếp theo **2 cách**:
 
-1. **Chạy trực tiếp ngay trong JupyterLab (không cần mở port):**
-   - Mở `notebooks/NB07_showcase_and_media_kit.ipynb` và chạy **Mục 5 (`display_jupyter_chat_widget`)**.
+1. **Chạy trực tiếp ngay trong JupyterLab (Khuyên dùng cho Cole Web Lab — không cần `jupyter-server-proxy` hay mở port):**
+   - Mở `notebooks/NB07_showcase_and_media_kit.ipynb` (chọn kernel `Python (NLP A100 Web Lab)`) và chạy **Mục 5 (`display_jupyter_chat_widget`)**.
    - Hỗ trợ chọn nhanh ca mẫu từ *Showcase Pool* (có sẵn ca *Abstention Trap*), chuyển chế độ **Side-by-Side (`Base A0` vs `SFT+DPO`)** hoặc **Chat 1-1 nhiều lượt**, bật/tắt `Qwen3-Reranker-4B`, dán abstract tùy ý hoặc tải ảnh y khoa (Track C VLM).
-2. **Chạy Web UI toàn màn hình (FastAPI dark-mode, tương thích JupyterHub Proxy):**
+2. **Chạy Web UI toàn màn hình (FastAPI dark-mode — cho máy local, SSH port-forward hoặc server có `jupyter-server-proxy`):**
    ```bash
-   source ~/nlp_a100_venv/bin/activate
    python scripts/launch_clinical_chat.py --port 8010
    ```
-   Sau đó mở trình duyệt vào `https://labs.cole.vn/gpu/<gpu-id>/proxy/8010/` (hoặc `http://127.0.0.1:8010/`).
+   Sau đó mở trình duyệt vào `http://127.0.0.1:8010/` (hoặc `/proxy/8010/` nếu máy chủ đã bật `jupyter-server-proxy`).
 
 ---
 

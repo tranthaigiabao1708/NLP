@@ -31,6 +31,7 @@ from clinical_biomed_nlp.training.prompts import (
     SYSTEM_PROMPT_TRACK_C_VLM,
     format_track_b_prompt,
     parse_clinical_json_output,
+    render_chat_prompt,
 )
 from clinical_biomed_nlp.utils.reproducibility import read_jsonl
 
@@ -402,8 +403,8 @@ class LiveClinicalChatEngine:
                         ],
                     },
                 ]
-                prompt_text = self._loaded_processor.apply_chat_template(
-                    messages, tokenize=False, add_generation_prompt=True
+                prompt_text = render_chat_prompt(
+                    self._loaded_processor, messages, add_generation_prompt=True, enable_thinking=False
                 )
                 inputs = self._loaded_processor(text=[prompt_text], images=[img], return_tensors="pt").to(dev)
                 with torch.no_grad():
@@ -419,12 +420,9 @@ class LiveClinicalChatEngine:
                         if prev_reply:
                             messages.append({"role": "assistant", "content": prev_reply[:600]})
                 messages.append({"role": "user", "content": user_prompt})
-                if hasattr(self._loaded_tokenizer, "apply_chat_template"):
-                    prompt_str = self._loaded_tokenizer.apply_chat_template(
-                        messages, tokenize=False, add_generation_prompt=True
-                    )
-                else:
-                    prompt_str = f"{system_prompt}\n\n{user_prompt}\n"
+                prompt_str = render_chat_prompt(
+                    self._loaded_tokenizer, messages, add_generation_prompt=True, enable_thinking=False
+                )
                 enc = self._loaded_tokenizer(
                     prompt_str, truncation=True, max_length=8192, return_tensors="pt"
                 ).to(dev)

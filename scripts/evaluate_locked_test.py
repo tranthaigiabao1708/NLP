@@ -24,6 +24,7 @@ from clinical_biomed_nlp.training.prompts import (
     format_track_a_prompt,
     format_track_b_prompt,
     parse_clinical_json_output,
+    render_chat_prompt,
 )
 from clinical_biomed_nlp.utils.reproducibility import set_global_seed
 
@@ -80,10 +81,7 @@ def _generate_predictions_hf(
         sys_p = SYSTEM_PROMPT_TRACK_A if track == "track_a_parametric_clinical_qa" else SYSTEM_PROMPT_TRACK_B
         usr_p = format_track_a_prompt(c) if track == "track_a_parametric_clinical_qa" else format_track_b_prompt(c)
         msgs = [{"role": "system", "content": sys_p}, {"role": "user", "content": usr_p}]
-        if hasattr(tok, "apply_chat_template"):
-            prompts.append(tok.apply_chat_template(msgs, tokenize=False, add_generation_prompt=True))
-        else:
-            prompts.append(f"{sys_p}\n\n{usr_p}\n")
+        prompts.append(render_chat_prompt(tok, msgs, add_generation_prompt=True, enable_thinking=False))
 
     with torch.no_grad():
         for i in range(0, len(cases), batch_size):
