@@ -13,8 +13,21 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+from pydantic import BaseModel, Field
+
 from clinical_biomed_nlp.showcase.live_chat_engine import LiveClinicalChatEngine
 from clinical_biomed_nlp.showcase.media_kit import CLINICAL_DISCLAIMER, FORBIDDEN_AI_HYPE_STRINGS
+
+
+class ChatRequest(BaseModel):
+    question: str = Field(min_length=1)
+    mode: str = "side_by_side"
+    checkpoint_id: str | None = None
+    top_k: int = Field(default=4, ge=1, le=10)
+    use_reranker: bool = False
+    custom_context_text: str | None = None
+    preset_docs: list[dict[str, Any]] | None = None
+    max_new_tokens: int = Field(default=320, ge=32, le=1024)
 
 
 def render_live_chat_web_html() -> str:
@@ -314,20 +327,9 @@ def create_chat_app(engine: LiveClinicalChatEngine) -> Any:
     """Create FastAPI web application serving the Live Clinical RAG & VLM Chat UI."""
     from fastapi import FastAPI, File, Form, HTTPException, UploadFile  # type: ignore
     from fastapi.responses import HTMLResponse  # type: ignore
-    from pydantic import BaseModel, Field
 
     app = FastAPI(title="Clinical Biomedical RAG Live Audit Chat (Spec v2.1)")
     html_page = render_live_chat_web_html()
-
-    class ChatRequest(BaseModel):
-        question: str = Field(min_length=1)
-        mode: str = "side_by_side"
-        checkpoint_id: str | None = None
-        top_k: int = Field(default=4, ge=1, le=10)
-        use_reranker: bool = False
-        custom_context_text: str | None = None
-        preset_docs: list[dict[str, Any]] | None = None
-        max_new_tokens: int = Field(default=320, ge=32, le=1024)
 
     @app.get("/", response_class=HTMLResponse)
     def index() -> str:
