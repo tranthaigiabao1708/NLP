@@ -470,6 +470,14 @@ def run_live_hf_model_preflight(
     dev = "cuda" if torch.cuda.is_available() else "cpu"
     dtype = torch.bfloat16 if (dev == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
 
+    # Measure usable free VRAM BEFORE loading model weights onto CUDA so the dynamic ceiling
+    # reflects true available GPU headroom (rather than subtracting our own model twice!).
+    pre_load_free_vram_gib: float | None = None
+    if dev == "cuda":
+        torch.cuda.empty_cache()
+        free_b, _ = torch.cuda.mem_get_info(0)
+        pre_load_free_vram_gib = round(free_b / (1024**3), 3)
+
     kernels = detect_a100_kernels()
     load_kwargs: dict[str, Any] = {
         "torch_dtype": dtype,
@@ -519,6 +527,7 @@ def run_live_hf_model_preflight(
         pilot_steps=pilot_steps,
         minimum_free_vram_gib=minimum_free_vram_gib,
         safety_margin_gib=safety_margin_gib,
+        runtime_free_vram_override_gib=pre_load_free_vram_gib,
     )
     # Preserve pre-PEFT inspection fields cleanly
     report.vision_modules_detected = tree["vision_modules_detected"]

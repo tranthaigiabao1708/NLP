@@ -10,6 +10,7 @@ Enforces Spec v2.1 guarantees:
 from __future__ import annotations
 
 import gc
+import inspect
 import json
 import time
 from pathlib import Path
@@ -160,35 +161,41 @@ def train_qwen35_sft(
             task_type="CAUSAL_LM",
         )
 
-    sft_args = SFTConfig(
-        output_dir=str(ckpt_dir),
-        per_device_train_batch_size=batch_size,
-        per_device_eval_batch_size=batch_size,
-        gradient_accumulation_steps=grad_accum,
-        learning_rate=lr,
-        num_train_epochs=num_epochs,
-        max_steps=max_steps,
-        max_length=max_seq_len,
-        bf16=bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
-        optim=optimizer_name,
-        lr_scheduler_type="cosine",
-        warmup_ratio=0.05,
-        weight_decay=0.01,
-        max_grad_norm=1.0,
-        logging_steps=10,
-        eval_strategy="steps" if len(val_ds) > 0 else "no",
-        eval_steps=100,
-        save_strategy="steps",
-        save_steps=250,
-        save_total_limit=2,
-        gradient_checkpointing=gradient_checkpointing,
-        packing=True,
-        neftune_noise_alpha=5.0,
-        use_liger_kernel=bool(use_liger and kernels.liger_kernel_available),
-        seed=seed,
-        report_to=["mlflow"] if kernels.mlflow_available else ["none"],
-        run_name=run_id,
-    )
+    sft_sig = inspect.signature(SFTConfig.__init__).parameters
+    effective_logging_steps = max(1, min(10, max_steps // 4)) if max_steps > 0 else 10
+    raw_sft_kwargs: dict[str, Any] = {
+        "output_dir": str(ckpt_dir),
+        "per_device_train_batch_size": batch_size,
+        "per_device_eval_batch_size": batch_size,
+        "gradient_accumulation_steps": grad_accum,
+        "learning_rate": lr,
+        "num_train_epochs": num_epochs,
+        "max_steps": max_steps,
+        "max_length": max_seq_len,
+        "bf16": bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+        "optim": optimizer_name,
+        "lr_scheduler_type": "cosine",
+        "weight_decay": 0.01,
+        "max_grad_norm": 1.0,
+        "logging_steps": effective_logging_steps,
+        "eval_strategy": "steps" if len(val_ds) > 0 else "no",
+        "eval_steps": max(5, min(100, max_steps // 2)) if max_steps > 0 else 100,
+        "save_strategy": "steps",
+        "save_steps": 250,
+        "save_total_limit": 2,
+        "gradient_checkpointing": gradient_checkpointing,
+        "packing": True,
+        "neftune_noise_alpha": 5.0,
+        "use_liger_kernel": bool(use_liger and kernels.liger_kernel_available),
+        "seed": seed,
+        "report_to": ["mlflow"] if kernels.mlflow_available else ["none"],
+        "run_name": run_id,
+    }
+    if "warmup_ratio" in sft_sig:
+        raw_sft_kwargs["warmup_ratio"] = 0.05
+    elif "warmup_steps" in sft_sig:
+        raw_sft_kwargs["warmup_steps"] = 0.05
+    sft_args = SFTConfig(**{k: v for k, v in raw_sft_kwargs.items() if k in sft_sig})
 
     trainer = SFTTrainer(
         model=model,

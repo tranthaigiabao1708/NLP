@@ -12,6 +12,7 @@ Implements all Spec v2.1 P0/P1 safeguards:
 from __future__ import annotations
 
 import gc
+import inspect
 import json
 import random
 import time
@@ -404,28 +405,36 @@ def train_dpo_with_exact_sft_reference(
     dpo_ds = Dataset.from_list(
         [{"prompt": p["prompt"], "chosen": p["chosen"], "rejected": p["rejected"]} for p in preference_pairs]
     )
-    dpo_args = DPOConfig(
-        output_dir=str(ckpt_dir),
-        per_device_train_batch_size=batch_size,
-        gradient_accumulation_steps=grad_accum,
-        learning_rate=lr,
-        beta=beta,
-        rpo_alpha=rpo_alpha,
-        num_train_epochs=num_epochs,
-        max_steps=max_steps,
-        max_length=max_length,
-        max_prompt_length=max_prompt_length,
-        bf16=bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
-        optim="adamw_bnb_8bit",
-        precompute_ref_log_probs=True,
-        gradient_checkpointing=True,
-        use_liger_loss=bool(kernels.liger_kernel_available),
-        logging_steps=10,
-        save_strategy="epoch",
-        seed=seed,
-        report_to=["mlflow"] if kernels.mlflow_available else ["none"],
-        run_name=run_id,
-    )
+    dpo_sig = inspect.signature(DPOConfig.__init__).parameters
+    effective_log_steps = max(1, min(10, max_steps // 2)) if max_steps > 0 else 10
+    raw_dpo_kwargs: dict[str, Any] = {
+        "output_dir": str(ckpt_dir),
+        "per_device_train_batch_size": batch_size,
+        "gradient_accumulation_steps": grad_accum,
+        "learning_rate": lr,
+        "beta": beta,
+        "num_train_epochs": num_epochs,
+        "max_steps": max_steps,
+        "max_length": max_length,
+        "max_prompt_length": max_prompt_length,
+        "bf16": bool(torch.cuda.is_available() and torch.cuda.is_bf16_supported()),
+        "optim": "adamw_bnb_8bit",
+        "precompute_ref_log_probs": True,
+        "gradient_checkpointing": True,
+        "use_liger_loss": bool(kernels.liger_kernel_available),
+        "logging_steps": effective_log_steps,
+        "save_strategy": "epoch",
+        "seed": seed,
+        "report_to": ["mlflow"] if kernels.mlflow_available else ["none"],
+        "run_name": run_id,
+    }
+    if "rpo_alpha" in dpo_sig:
+        raw_dpo_kwargs["rpo_alpha"] = rpo_alpha
+    elif rpo_alpha > 0 and "loss_type" in dpo_sig and "loss_weights" in dpo_sig:
+        # TRL 1.x replaced rpo_alpha with multi-loss list: sigmoid (DPO) + sft (NLL anchor)
+        raw_dpo_kwargs["loss_type"] = ["sigmoid", "sft"]
+        raw_dpo_kwargs["loss_weights"] = [1.0, float(rpo_alpha)]
+    dpo_args = DPOConfig(**{k: v for k, v in raw_dpo_kwargs.items() if k in dpo_sig})
 
     trainer = DPOTrainer(
         model=policy_model,
