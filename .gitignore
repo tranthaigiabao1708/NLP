@@ -15,6 +15,7 @@ artifacts/runs/
 artifacts/mlruns/
 artifacts/media_kit/
 artifacts/exports/
+saved_showcase/a100_gpu49_artifacts/
 *.pt
 *.pth
 *.safetensors
