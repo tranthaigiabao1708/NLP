@@ -17,6 +17,7 @@ artifacts/media_kit/
 artifacts/exports/
 saved_showcase/a100_gpu49_artifacts/
 saved_showcase/ppt_assets_vi/
+saved_showcase/ppt_assets_cole/
 *.pt
 *.pth
 *.safetensors
