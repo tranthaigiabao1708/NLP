@@ -19,6 +19,7 @@ done
 
 export HF_HUB_OFFLINE=0
 export TRANSFORMERS_OFFLINE=0
+export HF_DATASETS_OFFLINE=0
 
 echo "=== [NB00] Setup Environment, Hardware Gate & 6-Step Model Preflight (Tier=${TIER}, Mode=${MODE}) ==="
 bash scripts/setup_weblab.sh

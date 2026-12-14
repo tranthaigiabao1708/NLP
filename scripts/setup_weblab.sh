@@ -44,13 +44,13 @@ fi
 "${PY_BIN}" -m pip install -q \
   "pydantic>=2.7" PyYAML numpy pandas pyarrow tqdm psutil nvidia-ml-py \
   scikit-learn scipy matplotlib pillow rank-bm25 mlflow nbformat ipykernel ipywidgets pytest \
-  fastapi "uvicorn[standard]" python-multipart httpx \
-  "datasets>=3.0.0" "huggingface-hub>=0.28.0" "accelerate>=1.3.0" \
-  "peft>=0.14.0" "trl>=0.15.0" "bitsandbytes>=0.45.0" safetensors sentencepiece
+  fastapi "uvicorn[standard]" python-multipart httpx safetensors sentencepiece
 
-# Latest transformers supporting Qwen3.5 hybrid Gated DeltaNet architecture
-"${PY_BIN}" -m pip install -q --upgrade "transformers>=5.0.0" || \
-  "${PY_BIN}" -m pip install -q "git+https://github.com/huggingface/transformers.git@main"
+# Latest transformers v5+ & matching HF training stack (upgrade peft/trl/accelerate together so peft matches transformers v5!)
+"${PY_BIN}" -m pip install -q --upgrade \
+  "transformers>=5.0.0" "peft>=0.18.0" "trl>=0.24.0" "accelerate>=1.11.0" \
+  "datasets>=3.0.0" "huggingface-hub>=0.28.0" "bitsandbytes>=0.45.0" || \
+  "${PY_BIN}" -m pip install -q --upgrade "git+https://github.com/huggingface/transformers.git@main" peft trl accelerate
 
 "${PY_BIN}" -m pip install -q -e . --no-deps
 
