@@ -80,6 +80,8 @@ def render_chart_1_speedup_and_vllm(
     bench_gpu: dict[str, Any],
     bench_cpu: dict[str, Any] | None,
     output_path: Path,
+    *,
+    pilot_rows: list[dict[str, Any]] | None = None,
 ) -> Path:
     import matplotlib.pyplot as plt
 
@@ -94,7 +96,7 @@ def render_chart_1_speedup_and_vllm(
         ax.spines["left"].set_color("#30363d")
         ax.grid(axis="x", color="#21262d", linestyle="--", linewidth=0.8)
 
-    # Panel A: Training Kernel Ablation (CPU vs A100 FP32 vs BF16 vs FA2+FLA+Liger)
+    # Panel A: Training Kernel Ablation (CPU vs A100) OR real measured A100 Pilot throughput
     labels, vals, colors = [], [], []
     if bench_cpu:
         for r in bench_cpu.get("kernel_ablation", []):
@@ -107,21 +109,29 @@ def render_chart_1_speedup_and_vllm(
             labels.append(r["variant"])
             vals.append(float(r.get("tokens_per_sec", 0.0)))
             colors.append("#2f81f7" if "bf16" in r["variant"] else "#d29922")
+    if not labels and pilot_rows:
+        for p in pilot_rows:
+            if p.get("tokens_per_sec"):
+                labels.append(f"{p.get('workload_tag', 'pilot')}\n(A100 BF16)")
+                vals.append(float(p["tokens_per_sec"]))
+                colors.append("#2f81f7")
+
     if labels:
         y = np.arange(len(labels))
-        ax1.barh(y, vals, color=colors, height=0.55)
+        ax1.barh(y, vals, color=colors, height=0.52)
         ax1.set_yticks(y, labels)
         max_v = max(vals) if vals else 1.0
-        ax1.set_xlim(0, max_v * 1.25)
+        ax1.set_xlim(0, max_v * 1.28)
         for yi, v in zip(y, vals):
             ax1.text(v + max_v * 0.02, yi, f"{v:,.1f} tok/s", va="center", color="#f0f6fc", fontsize=12, fontweight="bold")
     else:
         ax1.text(0.5, 0.5, "PENDING REAL MEASUREMENT", ha="center", va="center", color="#8b949e", fontsize=16, transform=ax1.transAxes)
-    ax1.set_title("A. Training Throughput (CPU vs A100 Kernel Stack)", color="#f0f6fc", fontsize=15, pad=12)
+    ax1.set_title("A. A100 80 GB Measured Training Throughput (tokens/sec)", color="#f0f6fc", fontsize=15, pad=12)
     ax1.set_xlabel("Tokens / sec (higher is better)", color="#8b949e", fontsize=12)
 
-    # Panel B: vLLM HBM2e Batched Throughput
+    # Panel B: vLLM HBM2e Batched Throughput OR real measured Pilot Latency & GPU Power
     vllm_rows = bench_gpu.get("vllm_hbm2e", [])
+    pilot_timed = [p for p in (pilot_rows or []) if p.get("sec_per_step")]
     if vllm_rows:
         bs_labels = [f"BS={r['batch_size']}\n({r['model_id'].split('/')[-1]})" for r in vllm_rows]
         tok_s = [float(r.get("total_output_tokens_per_sec", 0.0)) for r in vllm_rows]
@@ -132,12 +142,34 @@ def render_chart_1_speedup_and_vllm(
         ax2.set_ylim(0, max_t * 1.18)
         for xi, v in zip(x, tok_s):
             ax2.text(xi, v + max_t * 0.02, f"{v:,.0f} tok/s", ha="center", color="#f0f6fc", fontsize=11, fontweight="bold")
+        ax2.set_title("B. vLLM Batched Clinical Inference (A100 1,935 GB/s HBM2e)", color="#f0f6fc", fontsize=15, pad=12)
+        ax2.set_ylabel("Total Output Tokens / sec", color="#8b949e", fontsize=12)
+    elif pilot_timed:
+        p_labels = [f"Seq {p.get('seq_len', '?')}\n({float(p.get('avg_power_w') or 0):.0f} W)" for p in pilot_timed]
+        step_s = [float(p["sec_per_step"]) for p in pilot_timed]
+        x = np.arange(len(p_labels))
+        ax2.bar(x, step_s, color="#3fb950", width=0.48)
+        ax2.set_xticks(x, p_labels)
+        max_s = max(step_s) if step_s else 1.0
+        ax2.set_ylim(0, max_s * 1.25)
+        for xi, s, p in zip(x, step_s, pilot_timed):
+            ax2.text(
+                xi,
+                s + max_s * 0.03,
+                f"{s:.2f} s/step\n({float(p.get('energy_wh') or 0):.2f} Wh)",
+                ha="center",
+                color="#f0f6fc",
+                fontsize=11,
+                fontweight="bold",
+            )
+        ax2.set_title("B. Context Scaling Cost (2K vs 4K Step Latency & Power on A100)", color="#f0f6fc", fontsize=15, pad=12)
+        ax2.set_ylabel("Seconds / Step (20-step measured pilot)", color="#8b949e", fontsize=12)
     else:
         ax2.text(0.5, 0.5, "vLLM BENCHMARK NOT RUN IN THIS SESSION", ha="center", va="center", color="#8b949e", fontsize=14, transform=ax2.transAxes)
-    ax2.set_title("B. vLLM Batched Clinical Inference (A100 1,935 GB/s HBM2e)", color="#f0f6fc", fontsize=15, pad=12)
-    ax2.set_ylabel("Total Output Tokens / sec", color="#8b949e", fontsize=12)
+        ax2.set_title("B. vLLM Batched Clinical Inference (A100 1,935 GB/s HBM2e)", color="#f0f6fc", fontsize=15, pad=12)
+        ax2.set_ylabel("Total Output Tokens / sec", color="#8b949e", fontsize=12)
 
-    fig.suptitle("Chart 1 — A100 PCIe 80 GB Training Speedup & HBM2e Batched Inference", color="#f0f6fc", fontsize=20, fontweight="bold", y=0.97)
+    fig.suptitle("Chart 1 — A100 PCIe 80 GB Training Speedup, Context Scaling & Power Efficiency", color="#f0f6fc", fontsize=20, fontweight="bold", y=0.97)
     fig.text(0.5, 0.015, CLINICAL_DISCLAIMER, ha="center", color="#8b949e", fontsize=10)
     plt.tight_layout(rect=[0.02, 0.04, 0.98, 0.92])
     fig.savefig(output_path, facecolor=fig.get_facecolor())
@@ -243,32 +275,56 @@ def render_chart_4_ablation_a0_a6(ablation_rows: list[dict[str, Any]], output_pa
 def render_chart_5_three_tier_evidence(eval_reports: dict[str, dict[str, Any]], output_path: Path) -> Path:
     import matplotlib.pyplot as plt
 
-    fig, ax = _setup_dark_fig(
-        "Chart 5 — Track B 3-Tier Evidence Verification & Abstention Safety",
-        "Separating Exact Citation Validity (Tier 1), Claim Faithfulness (Tier 2), Clinical Correctness (Tier 3) & Abstention Recall",
+    has_track_b = any(
+        ((rep.get("track_b_grounded_biomedical_rag", {}).get("tier3_clinical_correctness", {}) or {}).get("count") or 0) > 0
+        for rep in eval_reports.values()
     )
+    if has_track_b:
+        fig, ax = _setup_dark_fig(
+            "Chart 5 — Track B 3-Tier Evidence Verification & Abstention Safety",
+            "Separating Exact Citation Validity (Tier 1), Claim Faithfulness (Tier 2), Clinical Correctness (Tier 3) & Abstention Recall",
+        )
+    else:
+        fig, ax = _setup_dark_fig(
+            "Chart 5 — Clinical Reliability: USMLE Accuracy, JSON Schema Compliance & Calibration (1 - ECE)",
+            "Measured on Locked Test slice (switch to full Track B evaluation for 3-Tier Citation & 400 Abstention Traps)",
+        )
+
     if eval_reports:
         names = list(eval_reports.keys())
-        t1 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier1_exact_citation_validity", {}) or {}).get("mean") or 0.0) for n in names]
-        t2 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier2_claim_faithfulness", {}) or {}).get("mean") or 0.0) for n in names]
-        t3 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier3_clinical_correctness", {}) or {}).get("mean") or 0.0) for n in names]
-        ab = [float(eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("abstention_recall") or 0.0) for n in names]
         x = np.arange(len(names))
-        w = 0.2
-        b1 = ax.bar(x - 1.5 * w, t1, w, label="Tier 1: Exact Citation", color="#58a6ff")
-        b2 = ax.bar(x - 0.5 * w, t2, w, label="Tier 2: Claim Faithfulness", color="#3fb950")
-        b3 = ax.bar(x + 0.5 * w, t3, w, label="Tier 3: Clinical Correctness", color="#a371f7")
-        b4 = ax.bar(x + 1.5 * w, ab, w, label="Abstention Recall (Trap)", color="#d29922")
-        for bars in (b1, b2, b3, b4):
+        if has_track_b:
+            t1 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier1_exact_citation_validity", {}) or {}).get("mean") or 0.0) for n in names]
+            t2 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier2_claim_faithfulness", {}) or {}).get("mean") or 0.0) for n in names]
+            t3 = [float((eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("tier3_clinical_correctness", {}) or {}).get("mean") or 0.0) for n in names]
+            ab = [float(eval_reports[n].get("track_b_grounded_biomedical_rag", {}).get("abstention_recall") or 0.0) for n in names]
+            w = 0.2
+            bars_list = [
+                ax.bar(x - 1.5 * w, t1, w, label="Tier 1: Exact Citation", color="#58a6ff"),
+                ax.bar(x - 0.5 * w, t2, w, label="Tier 2: Claim Faithfulness", color="#3fb950"),
+                ax.bar(x + 0.5 * w, t3, w, label="Tier 3: Clinical Correctness", color="#a371f7"),
+                ax.bar(x + 1.5 * w, ab, w, label="Abstention Recall (Trap)", color="#d29922"),
+            ]
+        else:
+            acc = [float((eval_reports[n].get("track_a_parametric_clinical_qa", {}).get("overall_accuracy", {}) or {}).get("mean") or 0.0) for n in names]
+            jsv = [float((eval_reports[n].get("track_a_parametric_clinical_qa", {}).get("json_schema_validity", {}) or {}).get("mean") or 0.0) for n in names]
+            cal = [max(0.0, 1.0 - float(eval_reports[n].get("track_a_parametric_clinical_qa", {}).get("ece") or 0.0)) for n in names]
+            w = 0.24
+            bars_list = [
+                ax.bar(x - w, acc, w, label="USMLE Clinical Accuracy", color="#58a6ff"),
+                ax.bar(x, jsv, w, label="Strict JSON Schema Validity", color="#3fb950"),
+                ax.bar(x + w, cal, w, label="Confidence Calibration (1 - ECE)", color="#a371f7"),
+            ]
+        for bars in bars_list:
             for bar in bars:
                 h = bar.get_height()
                 if h > 0:
-                    ax.text(bar.get_x() + bar.get_width() / 2.0, h + 0.02, f"{h:.2f}", ha="center", color="#f0f6fc", fontsize=10, fontweight="bold")
-        ax.set_xticks(x, names, rotation=12, ha="right")
+                    ax.text(bar.get_x() + bar.get_width() / 2.0, h + 0.02, f"{h*100:.1f}%", ha="center", color="#f0f6fc", fontsize=11, fontweight="bold")
+        ax.set_xticks(x, names, rotation=10, ha="right")
         ax.set_ylim(0, 1.15)
         ax.legend(facecolor="#0d1117", edgecolor="#30363d", labelcolor="#f0f6fc", fontsize=12)
     else:
-        ax.text(0.5, 0.5, "PENDING TRACK B LOCKED EVAL RESULTS", ha="center", va="center", color="#8b949e", fontsize=16, transform=ax.transAxes)
+        ax.text(0.5, 0.5, "PENDING LOCKED EVAL RESULTS", ha="center", va="center", color="#8b949e", fontsize=16, transform=ax.transAxes)
     ax.set_ylabel("Score (0.0 – 1.0)", color="#8b949e", fontsize=13)
     fig.text(0.5, 0.015, CLINICAL_DISCLAIMER, ha="center", color="#8b949e", fontsize=10)
     plt.tight_layout(rect=[0.02, 0.04, 0.98, 0.91])
@@ -884,7 +940,12 @@ def build_nlp_demo_media_kit(
     kit_dir = art / "media_kit"
     kit_dir.mkdir(parents=True, exist_ok=True)
 
-    c1 = render_chart_1_speedup_and_vllm(bench_gpu or {}, bench_cpu, kit_dir / "chart_1_a100_speedup_and_vllm_hbm2e.png")
+    c1 = render_chart_1_speedup_and_vllm(
+        bench_gpu or {},
+        bench_cpu,
+        kit_dir / "chart_1_a100_speedup_and_vllm_hbm2e.png",
+        pilot_rows=pilot_rows,
+    )
     c2 = render_chart_2_vram_wall_80gb(pilot_rows or [], kit_dir / "chart_2_vram_wall_80gb_allocated_vs_reserved.png")
     c3 = render_chart_3_quality_vs_compute(training_curves or {}, kit_dir / "chart_3_quality_vs_compute_budget.png")
     c4 = render_chart_4_ablation_a0_a6(ablation_rows or [], kit_dir / "chart_4_ablation_a0_a6_and_context_ladder.png")
