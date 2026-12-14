@@ -165,11 +165,19 @@ class TestEvaluationStatsMediaKitAndNotebooks(unittest.TestCase):
             art = Path(td)
             html_out = render_showcase_html(
                 [{"case_id": "s1", "question": "Does treatment help?", "left_output": "Base", "right_output": "Aligned"}],
-                ["chart_1.png"],
+                ["chart_1_a100_speedup_and_vllm_hbm2e.png"],
                 art / "showcase.html",
+                beginner_context={
+                    "hardware_profile": {"gpu_name": "NVIDIA A100 80GB PCIe", "vram_total_gib": 80.0},
+                    "bench_gpu": {"kernel_ablation": [{"variant": "bf16_fa2_fla_liger", "status": "OK", "tokens_per_sec": 2200.0, "seq_len": 2048, "mean_step_ms": 900.0}]},
+                    "bench_cpu": {"kernel_ablation": [{"variant": "cpu_fp32_fair_all_cores", "status": "OK", "tokens_per_sec": 22.0, "seq_len": 512, "mean_step_ms": 23000.0}]},
+                },
             )
             text = html_out.read_text(encoding="utf-8")
             self.assertIn(CLINICAL_DISCLAIMER, text)
+            self.assertIn("100.0&times; nhanh hơn CPU", text)
+            self.assertIn("Từ điển nhanh 60 giây", text)
+            self.assertIn("Qwen3.5-27B", text)
 
             # AI-hype string MUST trigger ValueError!
             with self.assertRaises(ValueError):

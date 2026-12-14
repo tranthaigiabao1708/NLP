@@ -138,8 +138,15 @@ def main() -> int:
 
     # Official single-pass access to Locked Test (explicitly authorized ONLY in NB06!)
     cases = load_evaluation_split(args.locked_manifest, is_interactive_ui=False, allow_locked_test=True)
-    if args.max_cases:
-        cases = cases[: args.max_cases]
+    if args.max_cases and args.max_cases < len(cases):
+        # Balanced sampling across Track A, Track B answerable, and Track B abstention traps
+        t_a = [c for c in cases if c.get("eval_track") == "track_a_parametric_clinical_qa"]
+        t_b_ans = [c for c in cases if c.get("eval_track") == "track_b_grounded_biomedical_rag" and not c.get("is_abstention_trap")]
+        t_b_trap = [c for c in cases if c.get("eval_track") == "track_b_grounded_biomedical_rag" and c.get("is_abstention_trap")]
+        n_a = max(1, args.max_cases // 2)
+        n_trap = max(1, args.max_cases // 5) if t_b_trap else 0
+        n_b = max(0, args.max_cases - n_a - n_trap)
+        cases = t_a[:n_a] + t_b_ans[:n_b] + t_b_trap[:n_trap]
 
     preds = _generate_predictions_hf(
         base_model_id=args.base_model_id,
