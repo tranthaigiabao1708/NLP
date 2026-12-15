@@ -1,18 +1,23 @@
 #!/usr/bin/env bash
 # Turnkey Web Lab A100 PCIe 80 GB Execution Pipeline for Module NLP (Spec v2.1)
 # Usage:
-#   bash scripts/run_full_nlp_pipeline.sh [--tier core|advanced|research|all] [--mode pilot_and_core|full_scale] [--enable-vlm]
+#   bash scripts/run_full_nlp_pipeline.sh [--tier core|advanced|research|all] [--mode pilot_and_core|full_scale] [--enable-vlm] [--chat-mode web|cli|notebook|none] [--chat-port 8010] [--no-chat]
 set -euo pipefail
 
 TIER="all"
 MODE="pilot_and_core"
 ENABLE_VLM="0"
+CHAT_MODE="web"
+CHAT_PORT="8010"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --tier) TIER="$2"; shift 2 ;;
     --mode) MODE="$2"; shift 2 ;;
     --enable-vlm) ENABLE_VLM="1"; shift ;;
+    --chat-mode) CHAT_MODE="$2"; shift 2 ;;
+    --chat-port) CHAT_PORT="$2"; shift 2 ;;
+    --no-chat) CHAT_MODE="none"; shift ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
   esac
 done
@@ -114,6 +119,28 @@ echo "=== [NB07] Build 5 Charts, Showcase Pool HTML, 1-Click ZIP & 10-Category R
 python scripts/build_demo_media_kit.py
 
 echo ""
-echo "=== MODULE NLP PIPELINE COMPLETE ==="
-ls -lh artifacts/media_kit/ artifacts/nlp_demo_media_kit.zip
-echo "Open notebooks/NB07_showcase_and_media_kit.ipynb in JupyterLab to view charts & download nlp_demo_media_kit.zip!"
+echo "=============================================================================="
+echo "  MODULE NLP PIPELINE COMPLETE — Ô CHATBOT TỰ KIỂM THỬ ĐÃ SẴN SÀNG!"
+echo "=============================================================================="
+ls -lh artifacts/media_kit/ artifacts/nlp_demo_media_kit.zip || true
+echo ""
+echo "3 CÁCH MỞ Ô CHATBOT TỰ TEST NGAY TRÊN COLE WEB LAB:"
+echo "  [1] KHUYÊN DÙNG (100% chạy được trong JupyterLab, không cần mở cổng):"
+echo "      Mở file OPEN_CHATBOT_HERE.ipynb ngay ở thư mục gốc -> bấm Run All!"
+echo "  [2] Giao diện Web UI toàn màn hình (cổng ${CHAT_PORT}):"
+echo "      python scripts/launch_clinical_chat.py --port ${CHAT_PORT} --warmup"
+echo "  [3] Chat trực tiếp ngay trên Terminal (không cần trình duyệt):"
+echo "      python scripts/launch_clinical_chat.py --cli"
+echo "=============================================================================="
+
+if [[ "${CHAT_MODE}" == "web" ]]; then
+  echo ""
+  echo "Đang tự động khởi chạy Web UI Chatbot ở cổng ${CHAT_PORT} (Nhấn Ctrl+C để dừng; hoặc mở OPEN_CHATBOT_HERE.ipynb trong JupyterLab)..."
+  python scripts/launch_clinical_chat.py --port "${CHAT_PORT}" --warmup
+elif [[ "${CHAT_MODE}" == "cli" ]]; then
+  echo ""
+  echo "Đang tự động mở Ô Chatbot trực tiếp ngay trên Terminal..."
+  python scripts/launch_clinical_chat.py --cli --warmup
+else
+  echo "Chế độ --chat-mode=${CHAT_MODE}: hãy mở OPEN_CHATBOT_HERE.ipynb trong JupyterLab để bắt đầu tự test!"
+fi

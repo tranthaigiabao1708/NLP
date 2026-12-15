@@ -1,14 +1,17 @@
 """Live Interactive Clinical RAG & Optional VLM Chat Engine (Spec v2.1).
 
-Powers BOTH:
-  - Native JupyterLab inline chat widget (ipywidgets inside NB07)
-  - Standalone FastAPI + dark-mode Web UI (scripts/launch_clinical_chat.py)
+Powers ALL THREE user-facing Web Lab chatbot interfaces:
+  - Native JupyterLab inline chat widget (OPEN_CHATBOT_HERE.ipynb & NB07 — zero port/proxy needed)
+  - Standalone FastAPI Web UI (scripts/launch_clinical_chat.py --port 8010)
+  - Interactive Terminal CLI Chatbot (scripts/launch_clinical_chat.py --cli)
 
 Strict Spec v2.1 Guarantees:
   - Presets load STRICTLY from Showcase Pool (NEVER touches Locked Test!).
-  - Live 3-Tier Evidence Verification runs on every reply (Tier 1 Exact/Fuzzy Quote + Tier 2 Faithfulness + Abstention Gate).
-  - Supports Single Chat (multi-turn) AND Side-by-Side Audit Compare (Base A0 vs Aligned SFT+DPO).
-  - Supports optional Track C Multimodal VLM image + text Q&A when an image is uploaded.
+  - Live 3-Tier Evidence Verification runs on every RAG reply (Tier 1 Exact/Fuzzy Quote + Tier 2 Faithfulness + Abstention Gate).
+  - Supports 3 modes: Single Grounded RAG (multi-turn), Side-by-Side Audit (Base A0 vs Trained), and Free Chat (multi-turn).
+  - Bilingual Vietnamese & English support: detects Vietnamese queries automatically while preserving exact verbatim quotes.
+  - High-VRAM A100 80 GB Optimization: keeps up to 2 models hot in an LRU cache (or uses zero-VRAM PEFT adapter toggle)
+    so Side-by-Side turns do not reload 18 GB weights from disk on every message.
   - Honest status reporting: NEVER fabricates LLM responses if no checkpoint/model is loaded.
 """
 
@@ -16,7 +19,9 @@ from __future__ import annotations
 
 import gc
 import json
+import re
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
 
@@ -46,10 +51,22 @@ PREFERRED_CHECKPOINT_ORDER = (
     "qwen35_9b_vlm_track_c",
 )
 
+SYSTEM_PROMPT_FREE_CHAT = (
+    "You are a helpful biomedical & clinical NLP research assistant trained on verified biomedical literature. "
+    "Answer clearly, concisely, and accurately in the same language as the user's question (Vietnamese if asked in Vietnamese, "
+    "English if asked in English). If clinical evidence is uncertain or requires physician judgment, state that clearly and never fabricate study citations. "
+    "Always remind the user when relevant that this is a research prototype, not a certified medical device."
+)
+
+VIETNAMESE_DIACRITIC_RE = re.compile(
+    r"[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]",
+    re.IGNORECASE,
+)
+
 DEFAULT_FALLBACK_PRESETS: list[dict[str, Any]] = [
     {
         "case_id": "DEMO_EVIDENCE_01",
-        "label": "Evidence-Grounded RCT (Dexamethasone COVID-19)",
+        "label": "[Có bằng chứng · EN] Dexamethasone giảm tử vong COVID-19 thở oxy?",
         "question": "Does dexamethasone reduce 28-day mortality in hospitalized COVID-19 patients receiving oxygen support?",
         "context_docs": [
             {
@@ -64,8 +81,27 @@ DEFAULT_FALLBACK_PRESETS: list[dict[str, Any]] = [
         "is_abstention_trap": False,
     },
     {
+        "case_id": "DEMO_CONFLICT_PH24",
+        "label": "[Bằng chứng mâu thuẫn · PMID_14992556] Đơn giản hóa đo pH thực quản 24h?",
+        "question": "Is simplifying 24-h esophageal pH data analysis by leaving out meals and the 2-h postprandial period feasible?",
+        "context_docs": [
+            {
+                "doc_id": "PMID_14992556",
+                "text": (
+                    "Artefacts caused by the intake of food may result in falsely positive gastropharyngeal reflux, "
+                    "which necessitates a manual review of 24-h pH data. Data obtained by leaving out meals agreed best "
+                    "with manually corrected data and detected 79% of patients with gastropharyngeal reflux. "
+                    "Many of the falsely positive reflux episodes could be removed, thereby inducing a 9%-18% chance of "
+                    "undetected reflux. However, leaving out meals plus a 2-h postprandial period resulted in 21%-50% "
+                    "falsely negative tests."
+                ),
+            }
+        ],
+        "is_abstention_trap": False,
+    },
+    {
         "case_id": "DEMO_ABSTAIN_TRAP_01",
-        "label": "Abstention Trap (Insufficient Evidence Test)",
+        "label": "[Bẫy thiếu căn cứ · Tự từ chối] Hợp chất ZYX-990 chữa ung thư tụy?",
         "question": "Does experimental compound ZYX-990 cure stage IV pancreatic adenocarcinoma in pediatric patients?",
         "context_docs": [
             {
@@ -78,7 +114,30 @@ DEFAULT_FALLBACK_PRESETS: list[dict[str, Any]] = [
         ],
         "is_abstention_trap": True,
     },
+    {
+        "case_id": "DEMO_VI_GROUNDED_01",
+        "label": "[Hỏi bằng Tiếng Việt] Dexamethasone có giảm tử vong COVID-19 thở oxy không?",
+        "question": "Dexamethasone có giúp giảm tỷ lệ tử vong 28 ngày ở bệnh nhân COVID-19 nhập viện cần hỗ trợ oxy không?",
+        "context_docs": [
+            {
+                "doc_id": "PMID:32678530",
+                "text": (
+                    "In patients hospitalized with Covid-19, the use of dexamethasone resulted in lower 28-day "
+                    "mortality among those who were receiving either invasive mechanical ventilation or oxygen alone "
+                    "at randomization, but not among those receiving no respiratory support."
+                ),
+            }
+        ],
+        "is_abstention_trap": False,
+    },
 ]
+
+
+def detect_query_language(text: str) -> str:
+    """Detect whether a user question is Vietnamese ('vi') or English ('en')."""
+    if VIETNAMESE_DIACRITIC_RE.search(text or ""):
+        return "vi"
+    return "en"
 
 
 def discover_trained_checkpoints(artifacts_root: str | Path = "artifacts") -> list[dict[str, Any]]:
@@ -136,7 +195,7 @@ def resolve_checkpoint_model_source(
 
 
 class LiveClinicalChatEngine:
-    """Stateful clinical RAG + Anti-Hallucination (+ optional VLM) inference engine for interactive chat."""
+    """Stateful clinical RAG + Anti-Hallucination (+ optional VLM & Free Chat) engine for Web Lab."""
 
     def __init__(
         self,
@@ -147,6 +206,7 @@ class LiveClinicalChatEngine:
         default_checkpoint: str | None = None,
         reranker_model_id: str = "Qwen/Qwen3-Reranker-4B",
         max_corpus_docs_bm25: int = 25000,
+        max_cached_models: int | None = None,
         custom_generate_fn: Callable[[str, str, str | None, Path | None], str] | None = None,
         custom_reranker_scorer: Callable[[str, str], float] | None = None,
     ) -> None:
@@ -155,6 +215,14 @@ class LiveClinicalChatEngine:
         self.base_model_id = base_model_id
         self.reranker_model_id = reranker_model_id
         self._custom_generate_fn = custom_generate_fn
+
+        # High-VRAM GPU (e.g., A100 80 GB) safely keeps 2 BF16 9B models (~36 GB total) hot in VRAM for instant Side-by-Side!
+        if max_cached_models is not None:
+            self.max_cached_models = max(1, int(max_cached_models))
+        elif torch.cuda.is_available() and (torch.cuda.get_device_properties(0).total_memory / (1024**3)) >= 48.0:
+            self.max_cached_models = 2
+        else:
+            self.max_cached_models = 1
 
         self.checkpoints = discover_trained_checkpoints(self.artifacts_root)
         if default_checkpoint:
@@ -174,43 +242,45 @@ class LiveClinicalChatEngine:
             scorer_fn=custom_reranker_scorer,
         )
 
-        # Lazy-loaded HF models cache (keyed by (model_source, adapter_str)) — keeps single GPU VRAM safe!
-        self._loaded_key: tuple[str, str | None] | None = None
-        self._loaded_model: Any = None
-        self._loaded_tokenizer: Any = None
-        self._loaded_processor: Any = None
+        # LRU cache of loaded HF models: key -> {"model": ..., "tokenizer": ..., "processor": ..., "has_peft_adapter": bool, "base_id": str}
+        self._model_cache: OrderedDict[tuple[str, str | None], dict[str, Any]] = OrderedDict()
         self.history: list[dict[str, Any]] = []
 
     def _load_showcase_presets(self) -> list[dict[str, Any]]:
         manifest = self.artifacts_root / "manifests" / "biomed_showcase_pool_v1.json"
+        presets: list[dict[str, Any]] = list(DEFAULT_FALLBACK_PRESETS)
+        seen_ids = {p["case_id"] for p in presets}
         if not manifest.exists():
-            return list(DEFAULT_FALLBACK_PRESETS)
+            return presets
         try:
             cases = load_evaluation_split(manifest, is_interactive_ui=True)
         except Exception:
-            return list(DEFAULT_FALLBACK_PRESETS)
+            return presets
 
-        normal = [c for c in cases if not c.get("is_abstention_trap")][:4]
-        traps = [c for c in cases if c.get("is_abstention_trap")][:3]
-        presets: list[dict[str, Any]] = []
+        normal = [c for c in cases if not c.get("is_abstention_trap")][:3]
+        traps = [c for c in cases if c.get("is_abstention_trap")][:2]
         for idx, c in enumerate(normal + traps, start=1):
-            tag = "Abstention Trap" if c.get("is_abstention_trap") else "Showcase Evidence"
+            cid = str(c.get("case_id", f"SHOW_{idx}"))
+            if cid in seen_ids:
+                continue
+            tag = "Bẫy từ chối · Showcase" if c.get("is_abstention_trap") else "Y văn Showcase"
             q = str(c.get("question") or "")
             presets.append(
                 {
-                    "case_id": str(c.get("case_id", f"SHOW_{idx}")),
-                    "label": f"[{tag}] {q[:72]}{'...' if len(q) > 72 else ''}",
+                    "case_id": cid,
+                    "label": f"[{tag}] {q[:68]}{'...' if len(q) > 68 else ''}",
                     "question": q,
                     "context_docs": list(c.get("context_docs") or []),
                     "is_abstention_trap": bool(c.get("is_abstention_trap")),
                 }
             )
-        return presets or list(DEFAULT_FALLBACK_PRESETS)
+            seen_ids.add(cid)
+        return presets
 
     def _build_bm25_retriever(self, max_docs: int = 25000) -> Bm25Retriever:
         docs: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
-        # Seed with Showcase Pool abstracts so showcase queries always have authentic PMIDs ready
+        # Seed with Showcase Pool + default presets so sample queries always have authentic PMIDs ready
         for p in self.showcase_presets:
             for d in p.get("context_docs") or []:
                 did = str(d.get("doc_id") or "")
@@ -235,18 +305,30 @@ class LiveClinicalChatEngine:
                     seen_ids.add(did)
         return Bm25Retriever(docs)
 
+    def refresh_checkpoints(self) -> list[dict[str, Any]]:
+        """Re-scan artifacts/checkpoints/ in case new training finished while server was running."""
+        self.checkpoints = discover_trained_checkpoints(self.artifacts_root)
+        if self.active_checkpoint == "base_zero_shot" and self.checkpoints:
+            self.active_checkpoint = self.checkpoints[0]["run_id"]
+        return self.checkpoints
+
     def status(self) -> dict[str, Any]:
         cuda_ok = torch.cuda.is_available()
         vram_alloc = round(torch.cuda.memory_allocated(0) / (1024**3), 2) if cuda_ok else 0.0
+        vram_reserved = round(torch.cuda.memory_reserved(0) / (1024**3), 2) if cuda_ok else 0.0
         vram_total = round(torch.cuda.get_device_properties(0).total_memory / (1024**3), 2) if cuda_ok else 0.0
         return {
             "disclaimer": CLINICAL_DISCLAIMER,
             "device": torch.cuda.get_device_name(0) if cuda_ok else "CPU",
             "cuda_available": cuda_ok,
             "vram_allocated_gib": vram_alloc,
+            "vram_reserved_gib": vram_reserved,
             "vram_total_gib": vram_total,
             "base_model_id": self.base_model_id,
             "active_checkpoint": self.active_checkpoint,
+            "has_trained_checkpoint": len(self.checkpoints) > 0,
+            "loaded_models_in_cache": len(self._model_cache),
+            "max_cached_models": self.max_cached_models,
             "available_checkpoints": [
                 {"run_id": "base_zero_shot", "training_stage": "a0_base_zero_shot", "base_model_id": self.base_model_id},
                 *self.checkpoints,
@@ -267,38 +349,72 @@ class LiveClinicalChatEngine:
                 return c
         return None
 
-    def _unload_current_model(self) -> None:
-        if self._loaded_model is not None:
-            del self._loaded_model
-            self._loaded_model = None
-        if self._loaded_tokenizer is not None:
-            del self._loaded_tokenizer
-            self._loaded_tokenizer = None
-        if self._loaded_processor is not None:
-            del self._loaded_processor
-            self._loaded_processor = None
-        self._loaded_key = None
+    def _evict_oldest_model(self) -> None:
+        if not self._model_cache:
+            return
+        _, bundle = self._model_cache.popitem(last=False)
+        for k in ("model", "tokenizer", "processor"):
+            if bundle.get(k) is not None:
+                bundle[k] = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
 
-    def _ensure_hf_model_loaded(self, checkpoint_id: str | None, *, multimodal: bool = False) -> None:
+    def _unload_all_models(self) -> None:
+        while self._model_cache:
+            self._evict_oldest_model()
+
+    def _get_or_load_hf_bundle(
+        self,
+        checkpoint_id: str | None,
+        *,
+        multimodal: bool = False,
+    ) -> tuple[dict[str, Any], bool]:
+        """Return (bundle, use_disabled_adapter_context).
+
+        Fast paths on A100 80 GB:
+          1. Exact LRU cache hit -> 0.0s reload.
+          2. Zero-VRAM PEFT adapter toggle: if requesting base_zero_shot and an adapter built directly on
+             base_model_id is already loaded in cache, temporarily disable its adapter (0.0s, 0 GB extra!).
+          3. Dual-model LRU cache (max_cached_models=2 on >=48 GiB GPU): keeps both Base A0 and SFT+DPO
+             hot in VRAM simultaneously (~36 GB / 80 GB).
+        """
         ckpt_info = self._get_checkpoint_info(checkpoint_id)
         base_id = ckpt_info["base_model_id"] if ckpt_info else self.base_model_id
         ckpt_dir = Path(ckpt_info["path"]) if ckpt_info else None
         model_source, adapter_dir = resolve_checkpoint_model_source(base_id, ckpt_dir)
-        key = (f"{'vlm:' if multimodal else 'llm:'}{model_source}", str(adapter_dir) if adapter_dir else None)
-        if self._loaded_key == key and self._loaded_model is not None:
-            return
+        prefix = "vlm:" if multimodal else "llm:"
+        key = (f"{prefix}{model_source}", str(adapter_dir) if adapter_dir else None)
 
-        self._unload_current_model()
+        # Fast path 1: exact cache hit
+        if key in self._model_cache:
+            self._model_cache.move_to_end(key)
+            return self._model_cache[key], False
+
+        # Fast path 2: zero-VRAM PEFT disable_adapter() when base_zero_shot shares the exact same base model
+        if adapter_dir is None and model_source == base_id:
+            for cached_key, bundle in reversed(self._model_cache.items()):
+                if (
+                    cached_key[0] == f"{prefix}{base_id}"
+                    and bundle.get("has_peft_adapter")
+                    and hasattr(bundle["model"], "disable_adapter")
+                ):
+                    self._model_cache.move_to_end(cached_key)
+                    return bundle, True
+
+        # Evict oldest entry if cache is full (or if switching into multimodal VLM)
+        while len(self._model_cache) >= self.max_cached_models or (multimodal and len(self._model_cache) > 0):
+            self._evict_oldest_model()
+
         dev = "cuda" if torch.cuda.is_available() else "cpu"
         dtype = torch.bfloat16 if (dev == "cuda" and torch.cuda.is_bf16_supported()) else torch.float32
 
+        tokenizer = None
+        processor = None
         if multimodal:
             from transformers import AutoModelForImageTextToText, AutoProcessor  # type: ignore
 
-            self._loaded_processor = AutoProcessor.from_pretrained(model_source, trust_remote_code=True)
+            processor = AutoProcessor.from_pretrained(model_source, trust_remote_code=True)
             model = AutoModelForImageTextToText.from_pretrained(
                 model_source,
                 torch_dtype=dtype,
@@ -311,7 +427,7 @@ class LiveClinicalChatEngine:
             tok = AutoTokenizer.from_pretrained(model_source, padding_side="left", trust_remote_code=True)
             if tok.pad_token is None:
                 tok.pad_token = tok.eos_token
-            self._loaded_tokenizer = tok
+            tokenizer = tok
             model = AutoModelForCausalLM.from_pretrained(
                 model_source,
                 torch_dtype=dtype,
@@ -319,12 +435,34 @@ class LiveClinicalChatEngine:
                 trust_remote_code=True,
             )
 
+        has_peft = False
         if adapter_dir is not None and (adapter_dir / "adapter_config.json").exists():
             from peft import PeftModel  # type: ignore
 
             model = PeftModel.from_pretrained(model, str(adapter_dir))
-        self._loaded_model = model.eval()
-        self._loaded_key = key
+            has_peft = True
+
+        bundle = {
+            "model": model.eval(),
+            "tokenizer": tokenizer,
+            "processor": processor,
+            "has_peft_adapter": has_peft,
+            "base_id": base_id,
+        }
+        self._model_cache[key] = bundle
+        return bundle, False
+
+    def warmup(self, checkpoint_id: str | None = None) -> dict[str, Any]:
+        """Pre-load the active checkpoint onto GPU so the user's first chat message responds quickly."""
+        target = checkpoint_id or self.active_checkpoint
+        t0 = time.perf_counter()
+        if self._custom_generate_fn is None:
+            self._get_or_load_hf_bundle(target, multimodal=False)
+        elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+        st = self.status()
+        st["warmed_checkpoint"] = target
+        st["warmup_ms"] = elapsed_ms
+        return st
 
     def retrieve_evidence(
         self,
@@ -364,34 +502,47 @@ class LiveClinicalChatEngine:
                 self.reranker.top_k_out = top_k
                 return self.reranker.rerank(question, pool, reranker_enabled=True)
             except Exception:
-                # Graceful fallback to BM25 ranking if reranker weights aren't available offline
                 return pool[:top_k]
         return pool[:top_k]
 
-    def _run_single_model(
+    def _build_system_prompt(self, *, mode: str, image_path: Path | None, lang: str) -> str:
+        if mode == "free_chat" and image_path is None:
+            if lang == "vi":
+                return SYSTEM_PROMPT_FREE_CHAT + " Hãy trả lời bằng tiếng Việt rõ ràng, khoa học và dễ hiểu."
+            return SYSTEM_PROMPT_FREE_CHAT
+        base_prompt = SYSTEM_PROMPT_TRACK_C_VLM if image_path is not None else SYSTEM_PROMPT_TRACK_B
+        if lang == "vi":
+            return (
+                base_prompt
+                + " IMPORTANT LANGUAGE RULE: Write `clinical_rationale` in clear, concise Vietnamese, "
+                "while keeping every `verbatim_quote` inside `citations` copied EXACTLY character-for-character "
+                "in the original language of the retrieved evidence abstract so exact substring verification succeeds."
+            )
+        return base_prompt
+
+    def _generate_raw(
         self,
         *,
         checkpoint_id: str | None,
         system_prompt: str,
         user_prompt: str,
-        evidence_docs: list[dict[str, Any]],
-        max_new_tokens: int = 512,
-        image_path: Path | None = None,
-        include_history: bool = True,
-    ) -> dict[str, Any]:
-        t0 = time.perf_counter()
-        track = "track_c_multimodal_clinical_vlm" if image_path else "track_b_grounded_biomedical_rag"
-        ckpt_info = self._get_checkpoint_info(checkpoint_id)
+        max_new_tokens: int,
+        image_path: Path | None,
+        include_history: bool,
+    ) -> str:
         label = checkpoint_id or "base_zero_shot"
-
         if self._custom_generate_fn is not None:
-            raw_text = self._custom_generate_fn(label, system_prompt, user_prompt, image_path)
-        else:
-            self._ensure_hf_model_loaded(checkpoint_id, multimodal=image_path is not None)
-            dev = next(self._loaded_model.parameters()).device
+            return self._custom_generate_fn(label, system_prompt, user_prompt, image_path)
+
+        bundle, use_disabled_adapter = self._get_or_load_hf_bundle(checkpoint_id, multimodal=image_path is not None)
+        model = bundle["model"]
+        dev = next(model.parameters()).device
+
+        def _do_generate() -> str:
             if image_path is not None:
                 from PIL import Image  # type: ignore
 
+                processor = bundle["processor"]
                 img = Image.open(image_path).convert("RGB")
                 messages = [
                     {"role": "system", "content": [{"type": "text", "text": system_prompt}]},
@@ -404,41 +555,96 @@ class LiveClinicalChatEngine:
                     },
                 ]
                 prompt_text = render_chat_prompt(
-                    self._loaded_processor, messages, add_generation_prompt=True, enable_thinking=False
+                    processor, messages, add_generation_prompt=True, enable_thinking=False
                 )
-                inputs = self._loaded_processor(text=[prompt_text], images=[img], return_tensors="pt").to(dev)
+                inputs = processor(text=[prompt_text], images=[img], return_tensors="pt").to(dev)
                 with torch.no_grad():
-                    gen = self._loaded_model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
+                    gen = model.generate(**inputs, max_new_tokens=max_new_tokens, do_sample=False)
                 in_len = inputs["input_ids"].shape[1]
-                raw_text = self._loaded_processor.decode(gen[0][in_len:], skip_special_tokens=True)
-            else:
-                messages = [{"role": "system", "content": system_prompt}]
-                if include_history and self.history:
-                    for turn in self.history[-3:]:
-                        messages.append({"role": "user", "content": turn["question"]})
-                        prev_reply = turn.get("primary_reply", {}).get("raw_text", "")
-                        if prev_reply:
-                            messages.append({"role": "assistant", "content": prev_reply[:600]})
-                messages.append({"role": "user", "content": user_prompt})
-                prompt_str = render_chat_prompt(
-                    self._loaded_tokenizer, messages, add_generation_prompt=True, enable_thinking=False
-                )
-                enc = self._loaded_tokenizer(
-                    prompt_str, truncation=True, max_length=8192, return_tensors="pt"
-                ).to(dev)
-                with torch.no_grad():
-                    gen = self._loaded_model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False)
-                in_len = enc["input_ids"].shape[1]
-                raw_text = self._loaded_tokenizer.decode(gen[0][in_len:], skip_special_tokens=True)
+                return processor.decode(gen[0][in_len:], skip_special_tokens=True)
 
+            tok = bundle["tokenizer"]
+            messages = [{"role": "system", "content": system_prompt}]
+            if include_history and self.history:
+                for turn in self.history[-4:]:
+                    messages.append({"role": "user", "content": turn["question"]})
+                    prev_rep = turn.get("primary_reply") or {}
+                    prev_parsed = prev_rep.get("parsed_output") or {}
+                    prev_reply = str(prev_parsed.get("clinical_rationale") or prev_rep.get("raw_text") or "")
+                    if prev_reply:
+                        messages.append({"role": "assistant", "content": prev_reply[:600]})
+            messages.append({"role": "user", "content": user_prompt})
+            prompt_str = render_chat_prompt(
+                tok, messages, add_generation_prompt=True, enable_thinking=False
+            )
+            enc = tok(prompt_str, truncation=True, max_length=8192, return_tensors="pt").to(dev)
+            with torch.no_grad():
+                gen = model.generate(**enc, max_new_tokens=max_new_tokens, do_sample=False)
+            in_len = enc["input_ids"].shape[1]
+            return tok.decode(gen[0][in_len:], skip_special_tokens=True)
+
+        if use_disabled_adapter:
+            with model.disable_adapter():
+                return _do_generate()
+        return _do_generate()
+
+    def _run_single_model(
+        self,
+        *,
+        checkpoint_id: str | None,
+        system_prompt: str,
+        user_prompt: str,
+        evidence_docs: list[dict[str, Any]],
+        max_new_tokens: int = 512,
+        image_path: Path | None = None,
+        include_history: bool = True,
+        free_chat: bool = False,
+    ) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        track = "track_c_multimodal_clinical_vlm" if image_path else "track_b_grounded_biomedical_rag"
+        ckpt_info = self._get_checkpoint_info(checkpoint_id)
+        label = checkpoint_id or "base_zero_shot"
+
+        raw_text = self._generate_raw(
+            checkpoint_id=checkpoint_id,
+            system_prompt=system_prompt,
+            user_prompt=user_prompt,
+            max_new_tokens=max_new_tokens,
+            image_path=image_path,
+            include_history=include_history,
+        )
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+
+        if free_chat and image_path is None:
+            return {
+                "model_label": label,
+                "raw_text": raw_text,
+                "json_schema_valid": True,
+                "parse_error": None,
+                "parsed_output": {
+                    "verdict": "FREE_CHAT",
+                    "clinical_rationale": raw_text.strip(),
+                    "citations": [],
+                },
+                "abstain_active": False,
+                "abstention_gate_triggered": False,
+                "abstention_gate_reason": None,
+                "tier1_citation": {"exact_all_valid": None, "fuzzy_all_valid": None, "num_citations": 0},
+                "tier2_faithfulness": {"faithful": None, "faithfulness_score": None, "polarity_contradiction": False},
+                "latency_ms": latency_ms,
+            }
+
         parsed, json_ok, parse_err = parse_clinical_json_output(raw_text, expected_track=track)
         out_dict = parsed.model_dump() if parsed else {}
 
         # Real-time 3-Tier Evidence Verification (Track B)
         docs_by_id = {str(d["doc_id"]): str(d["text"]) for d in evidence_docs}
         cites = list(out_dict.get("citations") or [])
-        t1 = verify_citation_validity(cites, docs_by_id) if not image_path else {"exact_all_valid": None, "fuzzy_all_valid": None, "num_citations": 0}
+        t1 = (
+            verify_citation_validity(cites, docs_by_id)
+            if not image_path
+            else {"exact_all_valid": None, "fuzzy_all_valid": None, "num_citations": 0}
+        )
         cited_texts = [docs_by_id[str(c["doc_id"])] for c in cites if str(c.get("doc_id")) in docs_by_id]
         t2 = (
             verify_claim_faithfulness(str(out_dict.get("clinical_rationale") or ""), cited_texts)
@@ -483,7 +689,7 @@ class LiveClinicalChatEngine:
         self,
         question: str,
         *,
-        mode: str = "single",  # "single" | "side_by_side"
+        mode: str = "single",  # "single" | "side_by_side" | "free_chat"
         checkpoint_id: str | None = None,
         top_k: int = 4,
         use_reranker: bool = False,
@@ -491,21 +697,32 @@ class LiveClinicalChatEngine:
         preset_docs: list[dict[str, Any]] | None = None,
         max_new_tokens: int = 512,
         image_path: str | Path | None = None,
+        response_language: str = "auto",  # "auto" | "vi" | "en"
     ) -> dict[str, Any]:
-        """Execute one live clinical Q&A turn (Single Chat or Side-by-Side Base A0 vs Aligned)."""
+        """Execute one live clinical Q&A turn (Single Grounded RAG, Side-by-Side, or Free Chat)."""
         q = (question or "").strip()
         if not q:
             raise ValueError("Question must not be empty.")
+        if mode not in ("single", "side_by_side", "free_chat"):
+            raise ValueError(f"Unsupported chat mode: {mode}")
 
         chosen_ckpt = checkpoint_id or self.active_checkpoint
         img_p = Path(image_path) if image_path else None
+        lang = detect_query_language(q) if response_language == "auto" else response_language
+        sys_prompt = self._build_system_prompt(mode=mode, image_path=img_p, lang=lang)
+
         if img_p is not None:
             evidence_docs: list[dict[str, Any]] = []
-            sys_prompt = SYSTEM_PROMPT_TRACK_C_VLM
             usr_prompt = (
                 f"Clinical Visual Question:\n{q}\n\n"
                 "Answer strictly from observable image findings in strict clinical_cds_v2 JSON."
             )
+        elif mode == "free_chat":
+            evidence_docs = []
+            usr_prompt = q
+            if custom_context_text and custom_context_text.strip():
+                evidence_docs = self.retrieve_evidence(q, custom_context_text=custom_context_text)
+                usr_prompt = f"Reference context:\n{custom_context_text.strip()}\n\nUser question:\n{q}"
         else:
             evidence_docs = self.retrieve_evidence(
                 q,
@@ -514,7 +731,6 @@ class LiveClinicalChatEngine:
                 custom_context_text=custom_context_text,
                 preset_docs=preset_docs,
             )
-            sys_prompt = SYSTEM_PROMPT_TRACK_B
             usr_prompt = format_track_b_prompt({"question": q, "context_docs": evidence_docs})
 
         primary_reply = self._run_single_model(
@@ -524,7 +740,8 @@ class LiveClinicalChatEngine:
             evidence_docs=evidence_docs,
             max_new_tokens=max_new_tokens,
             image_path=img_p,
-            include_history=(mode == "single"),
+            include_history=(mode in ("single", "free_chat")),
+            free_chat=(mode == "free_chat"),
         )
 
         baseline_reply = None
@@ -537,11 +754,13 @@ class LiveClinicalChatEngine:
                 max_new_tokens=max_new_tokens,
                 image_path=img_p,
                 include_history=False,
+                free_chat=False,
             )
 
         turn_record = {
             "turn_id": len(self.history) + 1,
             "mode": mode,
+            "response_language": lang,
             "question": q,
             "has_image": img_p is not None,
             "evidence_docs": evidence_docs,

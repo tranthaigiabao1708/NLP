@@ -59,10 +59,12 @@ cd NLP
 
 | Mục tiêu | Lệnh chạy trên Terminal Web Lab |
 |---|---|
-| **Chạy trọn bộ Level 1 + 2 + 3 (`pilot_and_core`, khuyên dùng lần đầu)** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode pilot_and_core` |
+| **Chạy trọn bộ Level 1 + 2 + 3 (`pilot_and_core`, tự động mở Chatbot khi xong)** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode pilot_and_core` |
+| **Chạy xong tự mở Chatbot ngay trên Terminal (không cần proxy cổng)** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode pilot_and_core --chat-mode cli` |
 | **Chỉ chạy chuẩn tốt nghiệp học viên (Level 1 CORE)** | `bash scripts/run_full_nlp_pipeline.sh --tier core --mode pilot_and_core` |
 | **Chạy Level 1 + 2 (SFT + RAG + Reranker A6 + DPO)** | `bash scripts/run_full_nlp_pipeline.sh --tier advanced --mode pilot_and_core` |
 | **Chạy full-scale toàn bộ dữ liệu + toàn bộ epoch** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode full_scale` |
+| **Chạy không tự khởi chạy server chat ở cuối (chỉ dùng notebook)** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode pilot_and_core --no-chat` |
 | **Bật thêm nhánh tùy chọn Track C VLM (`NB08`: PathVQA + VQA-RAD)** | `bash scripts/run_full_nlp_pipeline.sh --tier all --mode pilot_and_core --enable-vlm` |
 
 ---
@@ -96,18 +98,22 @@ Sau khi `NB07` hoặc `run_full_nlp_pipeline.sh` hoàn tất, tải ngay tệp d
 
 ---
 
-## 5. Ô Chat Trực Tiếp (`Live Clinical RAG & VLM Audit Chat` — JupyterLab & Web UI)
+## 5. Ô Chatbot Tự Kiểm Thử Ngay Sau Khi Chạy Xong Trên Web Lab
 
-Sau khi đã có checkpoint (từ `NB03` / `NB05` / `NB08`), bạn có thể trò chuyện & kiểm thử chống ảo giác trực tiếp theo **2 cách**:
+Sau khi chạy xong `run_full_nlp_pipeline.sh` (hoặc bất kỳ bước huấn luyện `NB03`/`NB05`/`NB08` nào), bạn có ngay **3 cách tự test bằng ô chatbot** (tự động nạp checkpoint tốt nhất vừa huấn luyện và giữ nóng 2 mô hình trên `80 GB VRAM` A100):
 
-1. **Chạy trực tiếp ngay trong JupyterLab (Khuyên dùng cho Cole Web Lab — không cần `jupyter-server-proxy` hay mở port):**
-   - Mở `notebooks/NB07_showcase_and_media_kit.ipynb` (chọn kernel `Python (NLP A100 Web Lab)`) và chạy **Mục 5 (`display_jupyter_chat_widget`)**.
-   - Hỗ trợ chọn nhanh ca mẫu từ *Showcase Pool* (có sẵn ca *Abstention Trap*), chuyển chế độ **Side-by-Side (`Base A0` vs `SFT+DPO`)** hoặc **Chat 1-1 nhiều lượt**, bật/tắt `Qwen3-Reranker-4B`, dán abstract tùy ý hoặc tải ảnh y khoa (Track C VLM).
-2. **Chạy Web UI toàn màn hình (FastAPI dark-mode — cho máy local, SSH port-forward hoặc server có `jupyter-server-proxy`):**
+1. **Cách 1 — Mở trực tiếp trong JupyterLab (Khuyên dùng cho Cole Web Lab — 100% chạy được, không cần proxy hay mở cổng):**
+   - Mở ngay file **`OPEN_CHATBOT_HERE.ipynb`** ở thư mục gốc JupyterLab (hoặc Mục 5 của `notebooks/NB07_showcase_and_media_kit.ipynb`), chọn kernel `Python (NLP A100 Web Lab)` và bấm **Run All**.
+   - Hỗ trợ **3 chế độ**: **So sánh Mô hình Gốc vs Sau huấn luyện**, **Tra cứu y văn chống bịa (1-1)**, và **Hỏi đáp tự do nhiều lượt (Free Chat)** bằng **Tiếng Việt** hoặc **Tiếng Anh**, có sẵn 4 nút câu hỏi mẫu 1-click, khung xem tài liệu trích xuất, dán abstract riêng và tải ảnh y khoa (VLM).
+2. **Cách 2 — Giao diện Web UI toàn màn hình (tự động khởi chạy ở cuối `run_full_nlp_pipeline.sh`):**
    ```bash
-   python scripts/launch_clinical_chat.py --port 8010
+   python scripts/launch_clinical_chat.py --port 8010 --warmup
    ```
-   Sau đó mở trình duyệt vào `http://127.0.0.1:8010/` (hoặc `/proxy/8010/` nếu máy chủ đã bật `jupyter-server-proxy`).
+   Sau đó mở trình duyệt vào `http://127.0.0.1:8010/` (hoặc URL proxy Web Lab in ngay trên màn hình terminal).
+3. **Cách 3 — Chat trực tiếp ngay trên Terminal Web Lab (không cần trình duyệt/cổng):**
+   ```bash
+   python scripts/launch_clinical_chat.py --cli
+   ```
 
 ---
 

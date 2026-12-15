@@ -15,6 +15,7 @@ from clinical_biomed_nlp.showcase.chat_web_app import create_chat_app, render_li
 from clinical_biomed_nlp.showcase.jupyter_chat_widget import format_turn_html
 from clinical_biomed_nlp.showcase.live_chat_engine import (
     LiveClinicalChatEngine,
+    detect_query_language,
     discover_trained_checkpoints,
     resolve_checkpoint_model_source,
 )
@@ -179,9 +180,83 @@ class TestLiveClinicalChatUI(unittest.TestCase):
         self.assertIn(CLINICAL_DISCLAIMER, html_str)
         self.assertIn("fetch('./api/status')", html_str)
         self.assertIn("fetch('./api/chat'", html_str)
+        self.assertIn("fetch('./api/warmup'", html_str)
+        self.assertIn("free_chat", html_str)
         self.assertNotIn("http://localhost", html_str)
         for forbidden in FORBIDDEN_AI_HYPE_STRINGS:
             self.assertNotIn(forbidden.lower(), html_str.lower())
+
+    def test_free_chat_vietnamese_detection_warmup_and_root_chatbot_notebook(self) -> None:
+        import ast
+
+        self.assertEqual(detect_query_language("Dexamethasone có giúp giảm tử vong không?"), "vi")
+        self.assertEqual(detect_query_language("Does dexamethasone reduce 28-day mortality?"), "en")
+
+        seen_prompts: list[str] = []
+
+        def fake_gen(label: str, sys_prompt: str, usr_prompt: str, img_path: Path | None) -> str:
+            seen_prompts.append(sys_prompt)
+            if "FREE_CHAT_TEST" in (usr_prompt or ""):
+                return "Xin chào! Tôi là trợ lý nghiên cứu y sinh chạy trên A100 80 GB."
+            return json.dumps(
+                {
+                    "eval_track": "track_b_grounded_biomedical_rag",
+                    "verdict": "SUPPORTED_YES",
+                    "answer_choice": "yes",
+                    "clinical_rationale": "Dexamethasone giúp giảm tử vong 28 ngày ở bệnh nhân cần hỗ trợ oxy.",
+                    "citations": [
+                        {
+                            "doc_id": "PMID:32678530",
+                            "verbatim_quote": "use of dexamethasone resulted in lower 28-day mortality",
+                        }
+                    ],
+                    "evidence_sufficiency": "SUFFICIENT",
+                    "abstain_flag": False,
+                    "confidence": 0.91,
+                }
+            )
+
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            art = root / "artifacts"
+            self._make_fake_checkpoints(art)
+            engine = LiveClinicalChatEngine(
+                repo_root=root,
+                artifacts_root=art,
+                custom_generate_fn=fake_gen,
+            )
+            w = engine.warmup()
+            self.assertEqual(w["warmed_checkpoint"], "qwen35_9b_sft_dpo_grounded")
+
+            # Vietnamese RAG turn keeps exact English verbatim quote valid while instructing Vietnamese rationale
+            t_vi = engine.chat_turn(
+                "Dexamethasone có giúp giảm tử vong 28 ngày ở bệnh nhân COVID-19 thở oxy không?",
+                mode="single",
+                response_language="auto",
+            )
+            self.assertEqual(t_vi["response_language"], "vi")
+            self.assertIn("Vietnamese", seen_prompts[-1])
+            self.assertTrue(t_vi["primary_reply"]["tier1_citation"]["exact_all_valid"])
+            rendered = format_turn_html(t_vi)
+            self.assertIn("Tier-1 Exact Quote PASS", rendered)
+            self.assertIn("Xem ", rendered)  # Retrieved evidence collapsible block present in Jupyter widget!
+
+            # Free Chat multi-turn mode works without JSON schema wrapping
+            t_free = engine.chat_turn("Xin chào FREE_CHAT_TEST", mode="free_chat")
+            self.assertEqual(t_free["primary_reply"]["parsed_output"]["verdict"], "FREE_CHAT")
+            self.assertFalse(t_free["primary_reply"]["abstain_active"])
+            self.assertIn("Hỏi đáp tự do", format_turn_html(t_free))
+
+        # Verify 1-click root notebook OPEN_CHATBOT_HERE.ipynb exists and has valid Python AST
+        repo_root = Path(__file__).resolve().parents[1]
+        nb_path = repo_root / "OPEN_CHATBOT_HERE.ipynb"
+        self.assertTrue(nb_path.exists(), "Missing root OPEN_CHATBOT_HERE.ipynb")
+        nb = json.loads(nb_path.read_text(encoding="utf-8"))
+        self.assertEqual(nb.get("nbformat"), 4)
+        code_cells = [c for c in nb.get("cells", []) if c.get("cell_type") == "code"]
+        self.assertGreaterEqual(len(code_cells), 1)
+        for idx, cell in enumerate(code_cells):
+            ast.parse("".join(cell.get("source", [])), filename=f"OPEN_CHATBOT_HERE.ipynb#cell{idx}")
 
     @unittest.skipUnless(HAS_FASTAPI, "fastapi/httpx not installed in local CPU test env")
     def test_fastapi_endpoints_roundtrip(self) -> None:
